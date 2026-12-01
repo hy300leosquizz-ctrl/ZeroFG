@@ -243,6 +243,12 @@ XenDroid-ZeroFG:
   tuning option: without it, two devices or contexts are not isolated in time
   under saturation, and ZeroFG's own device cannot do its job.
 
+A host that has to generate inside the game's own present (the LSFG-style
+scheme) and cannot run the presenter can use the inline pacer kit,
+[host/inline](host/inline/README.md). It is smooth but it costs more latency
+than the presenter, and it cannot keep up when the GPU is the limit; its
+README says why, with the numbers.
+
 ## 7. Threading and teardown
 
 An `Interpolator` is not thread-safe: record from one thread at a time. Before

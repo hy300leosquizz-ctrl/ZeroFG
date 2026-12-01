@@ -16,7 +16,17 @@
 //     display-to-content offset sliding from A's to B's), so an irregular game does not judder (any phase);
 //   - B's vsync is reserved, and the generated frames never take more images than the host can acquire without waiting, so the
 //     game never waits for a generated frame; N x the game's rate never exceeds the refresh (capacity).
-// Validated in the lab's inline_sim.py (testbed/tools/pacing_sim) against FIFO back to back, 2026-11-30.
+// Validated in the lab's inline_sim.py (testbed/tools/pacing_sim) against FIFO back to back, 2026-11-30, and in ARMSX2 on the
+// Adreno 840 (Resident Evil 4, x2, 120 Hz, 2026-12-01): every generated frame shown, smooth, real age ~64 ms against ~50 ms
+// for FIFO back to back (which judders 8.3 / 25 ms) and 55-60 ms for the Independent Presenter.
+//
+// It is the lesser option. The Independent Presenter paces from a device of its own and keeps pacing while the game's GPU is
+// saturated; this pacer lives in the game's present, so when the GPU is the limit its readiness grows past the pair's span and
+// the generated frames are skipped (Plan::skipped) or shown late. Use it where the presenter cannot be integrated.
+// host/inline/README.md has the integration notes.
+//
+// Besides the planner, two small helpers a host needs: InlineReadiness (when a pair's outputs can make a vsync, from the measured
+// GPU completion plus the compositor's lead) and RefreshMeter (the refresh the panel really runs at).
 //
 // Times are in ns on the clock the presentation engine reports (CLOCK_MONOTONIC on Android). Header-only, no Vulkan.
 
@@ -181,6 +191,99 @@ class InlinePacer {
   std::array<uint64_t, kNeedWindow> needs_ = {};
   size_t need_count_ = 0;
   size_t need_next_ = 0;
+};
+
+// When a pair's outputs can be on screen, as PlanPair's ready_ns = issue_ns + MarginNs(period).
+//
+// A fixed guess or one learned from late presents does not work: in ARMSX2 the margin learned from lateness climbed to its cap
+// and the pacer dropped generated frames it had time for. What works is measuring: the host's present thread waits for each
+// pair's fence anyway (host/inline), and the time from the real frame's issue to that fence is how long the game's GPU tail,
+// the generation and the copy took. The margin is that time's p90 over the last 64 pairs, plus the lead the compositor needs to
+// latch a buffer for a vsync (one refresh, plus kLatchSlackNs): a buffer queued just before a vsync misses it.
+class InlineReadiness {
+ public:
+  static constexpr size_t kWindow = 64;
+  static constexpr size_t kMinSamples = 8;
+  static constexpr uint64_t kStartNs = 6000000ull;      // until kMinSamples pairs have finished
+  static constexpr uint64_t kLatchSlackNs = 2000000ull;
+
+  // The pair whose real frame was issued at issue_ns finished on the GPU at done_ns (its fence signalled). Any thread; the host
+  // serializes the calls with MarginNs.
+  void ObserveCompleted(uint64_t issue_ns, uint64_t done_ns) {
+    if (!issue_ns || done_ns <= issue_ns) return;
+    delays_[next_] = done_ns - issue_ns;
+    next_ = (next_ + 1) % kWindow;
+    count_ = std::min(count_ + 1, kWindow);
+  }
+
+  // Issue to presentable for a vsync, with a refresh of period_ns.
+  uint64_t MarginNs(uint64_t period_ns) const { return CompletionP90Ns() + period_ns + kLatchSlackNs; }
+
+  uint64_t CompletionP90Ns() const {
+    if (count_ < kMinSamples) return kStartNs;
+    std::array<uint64_t, kWindow> sorted = {};
+    std::copy(delays_.begin(), delays_.begin() + count_, sorted.begin());
+    std::sort(sorted.begin(), sorted.begin() + count_);
+    return sorted[std::min(count_ - 1, (count_ * 9 + 9) / 10 - 1)];
+  }
+
+  void Reset() {
+    count_ = 0;
+    next_ = 0;
+  }
+
+ private:
+  std::array<uint64_t, kWindow> delays_ = {};
+  size_t count_ = 0;
+  size_t next_ = 0;
+};
+
+// The refresh the panel really runs at, from the scanouts the presentation engine reports (actualPresentTime): the shortest of
+// the last 32 gaps under 50 ms, as a gap of several vsyncs is a frame held, never shorter than one refresh. The driver's
+// refreshDuration can say 120 Hz while the system holds the app at 60 (Android's game frame-rate override, a power mode), and
+// planning on the wrong grid misses every other vsync.
+class RefreshMeter {
+ public:
+  static constexpr size_t kWindow = 32;
+  static constexpr size_t kMinSamples = 8;
+  static constexpr uint64_t kMaxGapNs = 50000000ull;
+
+  void ObserveScanout(uint64_t actual_ns) {
+    if (last_ns_ && actual_ns > last_ns_ && actual_ns - last_ns_ < kMaxGapNs) {
+      gaps_[next_] = actual_ns - last_ns_;
+      next_ = (next_ + 1) % kWindow;
+      count_ = std::min(count_ + 1, kWindow);
+    }
+    last_ns_ = std::max(last_ns_, actual_ns);
+  }
+
+  // 0 until kMinSamples gaps were seen.
+  uint64_t MeasuredNs() const {
+    if (count_ < kMinSamples) return 0;
+    return *std::min_element(gaps_.begin(), gaps_.begin() + count_);
+  }
+
+  // The refresh to plan on: the driver's, unless the measured one is clearly longer (more than 1.5x).
+  uint64_t EffectiveNs(uint64_t driver_ns) const {
+    const uint64_t measured = MeasuredNs();
+    if (measured && (!driver_ns || measured > driver_ns + driver_ns / 2)) return measured;
+    return driver_ns;
+  }
+
+  // The newest scanout seen: a vsync instant for InlinePacer::ObserveVsync.
+  uint64_t LastScanoutNs() const { return last_ns_; }
+
+  void Reset() {
+    count_ = 0;
+    next_ = 0;
+    last_ns_ = 0;
+  }
+
+ private:
+  std::array<uint64_t, kWindow> gaps_ = {};
+  size_t count_ = 0;
+  size_t next_ = 0;
+  uint64_t last_ns_ = 0;
 };
 
 }  // namespace zerofg

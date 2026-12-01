@@ -180,6 +180,12 @@ nothing across it. Measured in play on the Adreno 840:
 The [presenter's README](host/presenter/README.md) has the details, and how to
 tune it for a new host.
 
+For hosts that generate inside the game's present, LSFG-style, and cannot run
+the presenter, there is a smaller option: the
+[inline pacer kit](host/inline/README.md). It is smooth, but it is the lesser
+option: more latency than the presenter (~64 against 55-60 ms on the Adreno
+840), and it falls back to the real frames when the GPU is the limit.
+
 ## Requirements
 
 - A Vulkan 1.3 device with `synchronization2` and

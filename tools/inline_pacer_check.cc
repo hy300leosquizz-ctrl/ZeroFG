@@ -129,6 +129,44 @@ int main() {
     Expect(r120.generated > r120.pairs, "alt20_30 x3@120: generated frames shown", double(r120.generated),
            double(r120.pairs));
   }
+  {
+    // GPU-limited: the pair's work finishes 40 ms after issue (readiness 40 + one 120 Hz refresh + 2 ms). The latency the pairs
+    // need passes the cap, and the generated frames cannot be ready between A's and B's vsyncs: the pacer skips them. This is
+    // where the Independent Presenter, pacing from its own device, keeps going and this pacer does not.
+    const double margin_ms = 40.0 + 8.333 + 2.0;
+    const auto r = Run(Steady(30, 30), 2, 120, 4, margin_ms);
+    Expect(r.skipped * 2 > r.pairs, "GPU-limited 30x2@120: most generated frames skipped", double(r.skipped),
+           double(r.pairs));
+    Expect(r.max_latency_ms <= 60.0 + 8.4, "GPU-limited 30x2@120: latency stays at the cap", r.max_latency_ms, 60);
+  }
+  {
+    // InlineReadiness: the start value, then the p90 of the measured completions plus a refresh and the latch slack.
+    zerofg::InlineReadiness ready;
+    const uint64_t period = 8333333;
+    Expect(ready.MarginNs(period) == zerofg::InlineReadiness::kStartNs + period + zerofg::InlineReadiness::kLatchSlackNs,
+           "readiness: start margin");
+    for (uint64_t i = 1; i <= 100; ++i) {
+      const uint64_t issue = i * 33 * kMs;
+      ready.ObserveCompleted(issue, issue + (i % 20 == 0 ? 20 : 5) * kMs);
+    }
+    Expect(ready.CompletionP90Ns() == 5 * kMs, "readiness: p90 ignores the one-in-twenty slow pair",
+           double(ready.CompletionP90Ns()) / 1e6, 5);
+    ready.ObserveCompleted(10 * kMs, 5 * kMs);  // a completion before its issue is ignored
+    Expect(ready.CompletionP90Ns() == 5 * kMs, "readiness: bad sample ignored");
+  }
+  {
+    // RefreshMeter: a 120 Hz driver report while the panel shows the app at 60 (held frames included).
+    zerofg::RefreshMeter meter;
+    uint64_t t = 1000 * kMs;
+    for (int i = 0; i < 40; ++i) {
+      t += (i % 5 == 4) ? 33333333ull : 16666667ull;
+      meter.ObserveScanout(t);
+    }
+    Expect(meter.MeasuredNs() == 16666667ull, "refresh: shortest gap", double(meter.MeasuredNs()) / 1e6, 16.667);
+    Expect(meter.EffectiveNs(8333333ull) == 16666667ull, "refresh: measured wins when clearly longer");
+    Expect(meter.EffectiveNs(16666667ull) == 16666667ull, "refresh: driver kept when they agree");
+    Expect(meter.LastScanoutNs() == t, "refresh: last scanout");
+  }
   if (failures) {
     std::printf("%d check(s) failed\n", failures);
     return 1;

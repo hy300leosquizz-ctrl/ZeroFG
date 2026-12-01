@@ -128,9 +128,16 @@ thread.Push({queue, swapchain, slot.fence, now, count, {generated..., real}})  /
    at most 8 frame contexts (slots x generated frames: 2 x 3 here).
 10. **Pace the guest to the panel.** Run the emulator's frame rate on the
     host's refresh (ARMSX2's "Sync to host refresh", which we turn on while
-    frame generation is on). A guest phase servo on top fought the pacing and
-    was taken out.
-11. **Measure what the panel shows.** Count presents by
+    frame generation is on): a 59.94 Hz guest drifts against a ~60.1 Hz
+    panel, and at 60 Hz the drift is latency. With the presenter, Resident
+    Evil 4 x2 on 60 Hz went from 79-101 / 90-114 ms (real age p50 / p95)
+    to 74-85 / 82-92 ms. A guest phase servo on top fought the pacing
+    (90-103 ms) and was taken out.
+11. **Hand each pair over as soon as it can make its vsync.** The presenter's
+    1.2.2 adjustment did this (it handed outputs one or two vsyncs late: 71 ->
+    ~59 ms in the same game at 120 Hz); here it is `InlineReadiness`: the
+    measured completion plus one refresh, not a fixed or a learned margin.
+12. **Measure what the panel shows.** Count presents by
     `actualPresentTime`, not by accepted presents: LSFG in ARMSX2 had 60
     presents/s accepted and 39 shown. Log real age, the interval between
     shown frames and the motion error per window (ARMSX2's "Display probe").

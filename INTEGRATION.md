@@ -219,6 +219,15 @@ XenDroid-ZeroFG:
   at 100 % leaves frame generation no room, and capping it a little below its
   usual rate gives the same output with less lag
   ([host/xendroid/xendroid_glue/guest-pacing.patch](host/xendroid/xendroid_glue/guest-pacing.patch)).
+- **In an emulator, run the guest on the panel's refresh.** A guest at the
+  console's 59.94 Hz on a panel that runs at ~60.1-60.2 Hz drifts in phase
+  against it, and at 60 Hz (one output per refresh, x2 from 30) every drift
+  turns into latency. ARMSX2 turns its "Sync to host refresh" on by itself
+  while ZeroFG is on (the guest's speed follows the host refresh within 5 %).
+  Resident Evil 4 x2 on a 60 Hz panel, real age p50 / p95: 79-101 / 90-114 ms
+  without it, 74-85 / 82-92 ms with it. Don't add a phase servo on top: one
+  that steered the guest's phase fought the presenter and pushed the age to
+  90-103 ms.
 - **Don't let the display slow the game.** If presentation blocks (a busy
   compositor, a system frame cap), show fewer generated frames rather than
   making the game wait.

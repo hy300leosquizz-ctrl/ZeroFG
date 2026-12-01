@@ -15466,9 +15466,24 @@ struct ZeroFGIndependentPresenter::Impl {
 
   uint64_t PlannedDispatchTimeNs(const LogicalOutput& logical) const {
     const uint64_t target_ns = PresentationTargetNs(logical);
-    return target_ns > logical.dispatch_lead_ns
-               ? target_ns - logical.dispatch_lead_ns
-               : target_ns;
+    // Early hand-off (test, 2026-12-01): the egress needs its grid lead (a
+    // refresh, the latch margin and the copy's tail) from its present call to
+    // the first vsync it can make, and that lead is not in D. Handed over at
+    // its target, an output went out one or two vsyncs after it (ARMSX2 RE4 x2
+    // at 120 Hz: the copy ready ~20 ms before its vsync, quantizer +16 ms,
+    // Real age 71 ms against 50 for the inline path). Handed over that lead
+    // earlier, the quantizer can give it the vsync at its target;
+    // PhysicalPresentNotBeforeNs still keeps it from going out before it is
+    // ready, and D is unchanged.
+    uint64_t lead_ns = logical.dispatch_lead_ns;
+    if (main_surface_egress) {
+      uint64_t grid_anchor_ns = 0, grid_period_ns = 0, grid_lead_ns = 0;
+      if (main_surface_egress->VsyncGrid(grid_anchor_ns, grid_period_ns,
+                                         grid_lead_ns)) {
+        lead_ns = SaturatingAddNs(lead_ns, grid_lead_ns);
+      }
+    }
+    return target_ns > lead_ns ? target_ns - lead_ns : target_ns;
   }
 
 

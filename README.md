@@ -62,6 +62,11 @@ Less latency, from the presenter alone (the engine is the same as 1.2.1):
   what it needs, the frames shown, and the real frames' age on screen, so a
   user's log says where the latency comes from.
 
+*Adjustment after the tag (main):* the presenter hands each frame to its
+output stage early enough for the vsync at its time, instead of one or two
+vsyncs later. ARMSX2, Resident Evil 4 x2 at 120 Hz: 71 → about 59 ms from
+the game's frame to the screen (median).
+
 ## What's new in 1.2.1
 
 A small improvement: the **Advanced VTF Filter** (Vector Trail Fill). When a

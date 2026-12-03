@@ -99,7 +99,7 @@ thread.Push({queue, swapchain, slot.fence, now, count, {generated..., real}})  /
 3. **Reuse a slot only when its job was presented.** `WaitPending(slots - 1)`
    before touching a slot's semaphores. Without it, five swapchain images
    still hit two-second acquire timeouts.
-4. **Readiness from the measured fence, not from lateness.** Margin = p90 of
+4. **Readiness from the measured fence, not from lateness.** Margin = p85 of
    issue -> fence over the last 64 pairs, plus one refresh (the compositor
    latches a buffer for the next vsync, so a buffer queued at the vsync
    misses it), plus 2 ms (`InlineReadiness`). A margin learned from late

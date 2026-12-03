@@ -163,10 +163,15 @@ int main() {
       const uint64_t issue = i * 33 * kMs;
       ready.ObserveCompleted(issue, issue + (i % 20 == 0 ? 20 : 5) * kMs);
     }
-    Expect(ready.CompletionP90Ns() == 5 * kMs, "readiness: p90 ignores the one-in-twenty slow pair",
-           double(ready.CompletionP90Ns()) / 1e6, 5);
+    Expect(ready.CompletionNs() == 5 * kMs, "readiness: the percentile ignores the one-in-twenty slow pair",
+           double(ready.CompletionNs()) / 1e6, 5);
     ready.ObserveCompleted(10 * kMs, 5 * kMs);  // a completion before its issue is ignored
-    Expect(ready.CompletionP90Ns() == 5 * kMs, "readiness: bad sample ignored");
+    Expect(ready.CompletionNs() == 5 * kMs, "readiness: bad sample ignored");
+    // One pair in five slow (20 ms): p85 sits on the slow ones, so the margin covers them.
+    zerofg::InlineReadiness tail;
+    for (uint64_t i = 1; i <= 64; ++i) tail.ObserveCompleted(i * 33 * kMs, i * 33 * kMs + (i % 5 == 0 ? 20 : 5) * kMs);
+    Expect(tail.CompletionNs() == 20 * kMs, "readiness: p85 covers a one-in-five slow pair", double(tail.CompletionNs()) / 1e6,
+           20);
   }
   {
     // RefreshMeter: a 120 Hz driver report while the panel shows the app at 60 (held frames included).

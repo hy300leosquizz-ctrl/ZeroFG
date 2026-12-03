@@ -10,8 +10,8 @@
 // (VK_GOOGLE_display_timing's desiredPresentTime, or VK_EXT_present_timing's target time), and then B on a vsync of its own.
 //
 // What it keeps from the Independent Presenter:
-//   - B is shown at the first vsync at or after issue + L, L being the latency the pairs need (the p95 of the last 64 pairs'
-//     need, capped at kLatencyCapNs): Better D's idea;
+//   - B is shown at the first vsync at or after issue + L, L being the latency the pairs need (kNeedPercentile of the last 64
+//     pairs' need, capped at kLatencyCapNs): Better D's idea;
 //   - the generated frames spread over the vsyncs between A's and B's display, each with the phase its own vsync asks for (the
 //     display-to-content offset sliding from A's to B's), so an irregular game does not judder (any phase);
 //   - B's vsync is reserved, and the generated frames never take more images than the host can acquire without waiting, so the
@@ -49,6 +49,9 @@ class InlinePacer {
   static constexpr uint64_t kLatencyCapNs = 100000000ull;
   static constexpr uint64_t kNeedMarginNs = 1000000ull;
   static constexpr size_t kNeedWindow = 64;
+  // The latency is this percentile of the last kNeedWindow pairs' need (95 until 2026-12-03: DroidDeck hot, 80 gives ~1 ms back;
+  // a pair above it shows its generated frame on the first vsync it is ready for, or skips it if none is left before B).
+  static constexpr uint32_t kNeedPercentile = 80;
 
   struct Output {
     // 0: present as soon as possible (no vsync grid known yet).
@@ -127,7 +130,7 @@ class InlinePacer {
     needs_[need_next_] = uint64_t(need);
     need_next_ = (need_next_ + 1) % kNeedWindow;
     need_count_ = std::min(need_count_ + 1, kNeedWindow);
-    const uint64_t latency = std::min(kLatencyCapNs, NeedP95());
+    const uint64_t latency = std::min(kLatencyCapNs, NeedPercentile());
     plan.latency_ns = latency;
 
     uint64_t b_vsync = VsyncAtOrAfter(std::max(issue_ns + latency, ready_ns));
@@ -179,11 +182,11 @@ class InlinePacer {
     return anchor_ns_ + (t - anchor_ns_ + period_ns_ - 1) / period_ns_ * period_ns_;
   }
 
-  uint64_t NeedP95() const {
+  uint64_t NeedPercentile() const {
     std::array<uint64_t, kNeedWindow> sorted = {};
     std::copy(needs_.begin(), needs_.begin() + need_count_, sorted.begin());
     std::sort(sorted.begin(), sorted.begin() + need_count_);
-    const size_t rank = (need_count_ * 95 + 99) / 100;
+    const size_t rank = (need_count_ * kNeedPercentile + 99) / 100;
     return sorted[std::min(need_count_ - 1, rank ? rank - 1 : 0)];
   }
 
@@ -209,14 +212,16 @@ class InlinePacer {
 // A fixed guess or one learned from late presents does not work: in ARMSX2 the margin learned from lateness climbed to its cap
 // and the pacer dropped generated frames it had time for. What works is measuring: the host's present thread waits for each
 // pair's fence anyway (host/inline), and the time from the real frame's issue to that fence is how long the game's GPU tail,
-// the generation and the copy took. The margin is that time's p90 over the last 64 pairs, plus the lead the compositor needs to
-// latch a buffer for a vsync (one refresh, plus kLatchSlackNs): a buffer queued just before a vsync misses it.
+// the generation and the copy took. The margin is that time's kCompletionPercentile over the last 64 pairs, plus the lead the
+// compositor needs to latch a buffer for a vsync (one refresh, plus kLatchSlackNs): a buffer queued just before a vsync misses
+// it. 90 until 2026-12-03; 85 gives ~2 ms back on DroidDeck hot for a few more generated frames shown one vsync late.
 class InlineReadiness {
  public:
   static constexpr size_t kWindow = 64;
   static constexpr size_t kMinSamples = 8;
   static constexpr uint64_t kStartNs = 6000000ull;      // until kMinSamples pairs have finished
   static constexpr uint64_t kLatchSlackNs = 2000000ull;
+  static constexpr uint32_t kCompletionPercentile = 85;
 
   // The pair whose real frame was issued at issue_ns finished on the GPU at done_ns (its fence signalled). Any thread; the host
   // serializes the calls with MarginNs.
@@ -228,14 +233,16 @@ class InlineReadiness {
   }
 
   // Issue to presentable for a vsync, with a refresh of period_ns.
-  uint64_t MarginNs(uint64_t period_ns) const { return CompletionP90Ns() + period_ns + kLatchSlackNs; }
+  uint64_t MarginNs(uint64_t period_ns) const { return CompletionNs() + period_ns + kLatchSlackNs; }
 
-  uint64_t CompletionP90Ns() const {
+  // kCompletionPercentile of the measured completions (kStartNs until kMinSamples).
+  uint64_t CompletionNs() const {
     if (count_ < kMinSamples) return kStartNs;
     std::array<uint64_t, kWindow> sorted = {};
     std::copy(delays_.begin(), delays_.begin() + count_, sorted.begin());
     std::sort(sorted.begin(), sorted.begin() + count_);
-    return sorted[std::min(count_ - 1, (count_ * 9 + 9) / 10 - 1)];
+    const size_t rank = (count_ * kCompletionPercentile + 99) / 100;
+    return sorted[std::min(count_ - 1, rank ? rank - 1 : 0)];
   }
 
   void Reset() {

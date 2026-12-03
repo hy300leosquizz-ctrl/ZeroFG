@@ -26,15 +26,19 @@ struct Result {
   double max_latency_ms = 0;
 };
 
-Result Run(const std::vector<double>& issues_ms, uint32_t n, double hz, uint32_t images, double ready_ms) {
+Result Run(const std::vector<double>& issues_ms, uint32_t n, double hz, uint32_t images, double ready_base_ms,
+           double ready_jitter_ms = 0, unsigned seed = 1) {
   zerofg::InlinePacer pacer;
   pacer.SetMultiplier(n);
   const uint64_t period = uint64_t(std::llround(1e9 / hz));
   pacer.ObserveVsync(period, period * 100);
+  std::mt19937 rng(seed);
+  std::uniform_real_distribution<double> jitter(0, ready_jitter_ms);
   Result r;
   uint64_t last_present = 0;
   for (double issue_ms : issues_ms) {
     const uint64_t issue = uint64_t(issue_ms * kMs);
+    const double ready_ms = ready_base_ms + (ready_jitter_ms > 0 ? jitter(rng) : 0.0);
     const auto plan = pacer.PlanPair(issue, issue + uint64_t(ready_ms * kMs), images);
     Expect(plan.count >= 1 && plan.count <= n, "output count in range", plan.count, n);
     Expect(plan.outputs[plan.count - 1].real, "B is the last output");
@@ -130,14 +134,24 @@ int main() {
            double(r120.pairs));
   }
   {
-    // GPU-limited: the pair's work finishes 40 ms after issue (readiness 40 + one 120 Hz refresh + 2 ms). The latency the pairs
-    // need passes the cap, and the generated frames cannot be ready between A's and B's vsyncs: the pacer skips them. This is
-    // where the Independent Presenter, pacing from its own device, keeps going and this pacer does not.
+    // GPU-limited: the pair's work finishes 40 ms after issue (readiness 40 + one 120 Hz refresh + 2 ms). The pairs need ~68 ms;
+    // the latency follows (under the cap) and the generated frames are shown. Up to 2026-12-03 the 60 ms cap skipped them all.
     const double margin_ms = 40.0 + 8.333 + 2.0;
     const auto r = Run(Steady(30, 30), 2, 120, 4, margin_ms);
-    Expect(r.skipped * 2 > r.pairs, "GPU-limited 30x2@120: most generated frames skipped", double(r.skipped),
-           double(r.pairs));
-    Expect(r.max_latency_ms <= 60.0 + 8.4, "GPU-limited 30x2@120: latency stays at the cap", r.max_latency_ms, 60);
+    Expect(r.skipped * 20 < r.pairs, "GPU-limited 30x2@120: generated frames shown", double(r.skipped), double(r.pairs));
+    Expect(r.max_latency_ms <= 100.0 + 8.4, "GPU-limited 30x2@120: latency within the cap", r.max_latency_ms, 100);
+  }
+  for (unsigned seed = 1; seed <= 3; ++seed) {
+    // DroidDeck hot, 2026-12-03 (RE4 demo, Adreno 840, x2, 60 Hz): ~22 fps, the pair done 15-38 ms after issue, readiness
+    // = that + one refresh + 2 ms. The 60 ms cap showed 0.4 generated frames a second; now nearly every pair shows its own.
+    const auto r = Run(Alternating(40, 50, 60, seed), 2, 60, 4, 15.0 + 16.667 + 2.0, 23.0, seed);
+    Expect(r.skipped * 10 < r.pairs, "hot 22x2@60: generated frames shown", double(r.skipped), double(r.pairs));
+    Expect(r.max_latency_ms <= 100.0 + 16.7 * 2, "hot 22x2@60: latency bounded", r.max_latency_ms, 100);
+  }
+  {
+    // Past the cap (readiness 120 ms): the latency stays at the cap and the generated frames give way, B never waits.
+    const auto r = Run(Steady(30, 30), 2, 60, 4, 120.0);
+    Expect(r.skipped * 2 > r.pairs, "past the cap: generated frames skipped", double(r.skipped), double(r.pairs));
   }
   {
     // InlineReadiness: the start value, then the p90 of the measured completions plus a refresh and the latch slack.

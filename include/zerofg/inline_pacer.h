@@ -21,8 +21,14 @@
 // for FIFO back to back (which judders 8.3 / 25 ms) and 55-60 ms for the Independent Presenter.
 //
 // It is the lesser option. The Independent Presenter paces from a device of its own and keeps pacing while the game's GPU is
-// saturated; this pacer lives in the game's present, so when the GPU is the limit its readiness grows past the pair's span and
-// the generated frames are skipped (Plan::skipped) or shown late. Use it where the presenter cannot be integrated.
+// saturated; this pacer lives in the game's present, so when the GPU is the limit its readiness grows and the pair's latency
+// grows with it (up to kLatencyCapNs), and a generated frame that misses its own vsync takes the first free one it is ready for.
+// Only past the cap are generated frames skipped (Plan::skipped). Use it where the presenter cannot be integrated.
+//
+// The cap was 60 ms until 2026-12-03. DroidDeck on the Adreno 840 (Resident Evil 4 demo, x2, 60 Hz, hot): readiness ~55 ms and
+// a 45 ms source interval need ~80 ms, so every pair hit the 60 ms cap, the generated frame's vsync came before it was ready,
+// and the pacer showed 0.4 generated frames a second against 22 real. The same scene with the pacer off showed all of them at a
+// real age of 65-80 ms anyway: the cap was trading every generated frame for latency the host did not get back.
 // host/inline/README.md has the integration notes.
 //
 // Besides the planner, two small helpers a host needs: InlineReadiness (when a pair's outputs can make a vsync, from the measured
@@ -40,7 +46,7 @@ namespace zerofg {
 class InlinePacer {
  public:
   static constexpr uint32_t kMaxOutputs = 4;
-  static constexpr uint64_t kLatencyCapNs = 60000000ull;
+  static constexpr uint64_t kLatencyCapNs = 100000000ull;
   static constexpr uint64_t kNeedMarginNs = 1000000ull;
   static constexpr size_t kNeedWindow = 64;
 
@@ -140,8 +146,13 @@ class InlinePacer {
     const double off_b = double(b_vsync) - double(issue_ns);
     for (uint32_t k = 1; k <= n_s; ++k) {
       const double step = double(k) * double(span) / double(n_s + 1);
-      const uint64_t v = previous_display_ns_ + uint64_t(std::llround(step / double(period_ns_))) * period_ns_;
-      if (v < ready_ns || v >= b_vsync || (plan.count && v <= plan.outputs[plan.count - 1].present_ns)) {
+      uint64_t v = previous_display_ns_ + uint64_t(std::llround(step / double(period_ns_))) * period_ns_;
+      // Not ready for its own vsync: the first vsync it is ready for, if that is still before B. Shown a little late with the
+      // phase of the vsync it lands on, instead of not at all.
+      if (v < ready_ns) v = VsyncAtOrAfter(ready_ns);
+      const uint64_t taken = plan.count ? plan.outputs[plan.count - 1].present_ns : previous_display_ns_;
+      if (v <= taken) v = taken + period_ns_;
+      if (v >= b_vsync) {
         continue;
       }
       // The display-to-content offset slides from A's to B's, so motion keeps one latency across the pair.

@@ -638,6 +638,9 @@ class ZeroFGMainSurfaceEgress {
   uint64_t vsync_anchor_ns_ = 0;
   uint64_t vsync_last_slot_ns_ = 0;
   uint64_t vsync_offset_periods_ = 0;
+  // The refresh the offset and the last slot were counted in: a mode change
+  // (thermal 120 -> 60 Hz) makes both mean something else, so they restart.
+  uint64_t vsync_lattice_period_ns_ = 0;
   uint64_t limiter_period_ns_ = 0;
   uint64_t limiter_anchor_ns_ = 0;
   uint64_t limiter_last_slot_ns_ = 0;

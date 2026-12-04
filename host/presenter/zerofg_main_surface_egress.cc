@@ -1591,6 +1591,20 @@ uint64_t ZeroFGMainSurfaceEgress::QuantizeToVsync(uint64_t target_ns,
   if (!period_ns || !vsync_anchor_ns_) {
     return target_ns;
   }
+  if (vsync_lattice_period_ns_ &&
+      (period_ns > vsync_lattice_period_ns_
+           ? period_ns - vsync_lattice_period_ns_
+           : vsync_lattice_period_ns_ - period_ns) *
+              8 >
+          vsync_lattice_period_ns_) {
+    // The display changed mode (the same 1/8 test as refresh_mode_changes):
+    // an offset of k refreshes and a last slot on the old lattice are not
+    // phases of the new one. Start over; an unreachable slot moves forward
+    // again on the first present.
+    vsync_offset_periods_ = 0;
+    vsync_last_slot_ns_ = 0;
+  }
+  vsync_lattice_period_ns_ = period_ns;
   const uint64_t anchor_ns = vsync_anchor_ns_;
   // The first vsync of the lattice at or after t.
   const auto vsync_at_or_after = [anchor_ns, period_ns](uint64_t t) {

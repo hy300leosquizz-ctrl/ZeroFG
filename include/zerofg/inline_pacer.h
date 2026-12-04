@@ -25,6 +25,10 @@
 // grows with it (up to kLatencyCapNs), and a generated frame that misses its own vsync takes the first free one it is ready for.
 // Only past the cap are generated frames skipped (Plan::skipped). Use it where the presenter cannot be integrated.
 //
+// A game frame that arrives a refresh early (the next one late) leaves no vsync for the pair's generated frame; B is then held
+// one vsync (Plan::held) and the late frame gives it back. DroidDeck at 60 fps on 120 Hz logged ~13 such frames per 10 s, each a
+// skipped generated frame before 2026-12-03.
+//
 // The cap was 60 ms until 2026-12-03. DroidDeck on the Adreno 840 (Resident Evil 4 demo, x2, 60 Hz, hot): readiness ~55 ms and
 // a 45 ms source interval need ~80 ms, so every pair hit the 60 ms cap, the generated frame's vsync came before it was ready,
 // and the pacer showed 0.4 generated frames a second against 22 real. The same scene with the pacer off showed all of them at a
@@ -68,6 +72,8 @@ class InlinePacer {
     uint64_t latency_ns = 0;
     // Generated frames the pair wanted and did not get (capacity, images, readiness).
     uint32_t skipped = 0;
+    // B was held one vsync for an early frame, so the pair keeps its generated frames.
+    bool held = false;
   };
 
   void SetMultiplier(uint32_t n) {
@@ -89,6 +95,7 @@ class InlinePacer {
     have_previous_ = false;
     need_count_ = 0;
     need_next_ = 0;
+    typical_interval_ns_ = 0;
   }
 
   // B was planned for planned_ns and the panel showed it at actual_ns: a later actual moves the next pair's start after it.
@@ -113,6 +120,8 @@ class InlinePacer {
       return plan;
     }
     const uint64_t interval = issue_ns - previous_issue_ns_;
+    const uint64_t typical = typical_interval_ns_ ? typical_interval_ns_ : interval;
+    typical_interval_ns_ = uint64_t(int64_t(typical) + (int64_t(interval) - int64_t(typical)) / 8);
     if (!period_ns_ || !anchor_ns_) {
       // No vsync grid yet: FIFO with phases k / N, the scheme this class replaces, until the host reports one.
       for (uint32_t k = 1; k < multiplier_ && plan.count + 1 < free_images; ++k) {
@@ -138,9 +147,21 @@ class InlinePacer {
       b_vsync = previous_display_ns_ + period_ns_;
       b_vsync = VsyncAtOrAfter(b_vsync - period_ns_ / 2);
     }
-    const uint64_t span = b_vsync - previous_display_ns_;
-    const int64_t free_vsyncs = int64_t(std::llround(double(span) / double(period_ns_))) - 1;
+    const auto free_before = [&](uint64_t b) {
+      return int64_t(std::llround(double(b - previous_display_ns_) / double(period_ns_))) - 1;
+    };
     uint32_t wanted = multiplier_ - 1;
+    // An early frame (a refresh or more ahead of the game's cadence; the next one comes late) leaves no vsync between A's
+    // display and B's. Hold B one vsync, within the cap, instead of skipping the generated frame: the late frame after it gives
+    // the vsync back. A source that is simply faster than the capacity is not early (its typical interval is short too), so its
+    // latency never creeps.
+    if (free_before(b_vsync) < int64_t(wanted) && interval + period_ns_ / 2 < typical &&
+        b_vsync + period_ns_ <= issue_ns + kLatencyCapNs && free_images > 1) {
+      b_vsync += period_ns_;
+      plan.held = true;
+    }
+    const uint64_t span = b_vsync - previous_display_ns_;
+    const int64_t free_vsyncs = free_before(b_vsync);
     uint32_t n_s = wanted;
     n_s = uint32_t(std::min<int64_t>(n_s, std::max<int64_t>(free_vsyncs, 0)));
     n_s = std::min<uint32_t>(n_s, free_images > 0 ? free_images - 1 : 0);
@@ -202,6 +223,8 @@ class InlinePacer {
   bool have_previous_ = false;
   uint64_t previous_issue_ns_ = 0;
   uint64_t previous_display_ns_ = 0;
+  // Moving average (1/8) of the source interval, to tell an early frame from a fast source.
+  uint64_t typical_interval_ns_ = 0;
   std::array<uint64_t, kNeedWindow> needs_ = {};
   size_t need_count_ = 0;
   size_t need_next_ = 0;

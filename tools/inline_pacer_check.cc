@@ -78,6 +78,15 @@ std::vector<double> Alternating(double a, double b, double seconds, unsigned see
   return v;
 }
 
+// A steady source where every `every`-th frame arrives one refresh early and the next one on time (refreshes apart 1 then 3
+// instead of 2 and 2), as DroidDeck's compositor logged at 60 fps on 120 Hz (2026-12-03: ~13 a 10 s window).
+std::vector<double> EarlyLate(double fps, double hz, double seconds, int every) {
+  std::vector<double> v;
+  int i = 0;
+  for (double t = 1000; t < seconds * 1000; t += 1000.0 / fps, ++i) v.push_back(i % every == every / 2 ? t - 1000.0 / hz : t);
+  return v;
+}
+
 }  // namespace
 
 int main() {
@@ -147,6 +156,18 @@ int main() {
     const auto r = Run(Alternating(40, 50, 60, seed), 2, 60, 4, 15.0 + 16.667 + 2.0, 23.0, seed);
     Expect(r.skipped * 10 < r.pairs, "hot 22x2@60: generated frames shown", double(r.skipped), double(r.pairs));
     Expect(r.max_latency_ms <= 100.0 + 16.7 * 2, "hot 22x2@60: latency bounded", r.max_latency_ms, 100);
+  }
+  {
+    // Early frames (60 fps x2 on 120 Hz, one frame in 40 a refresh early): B is held one vsync instead of skipping the pair's
+    // generated frame, and the late frame after it gives the vsync back (no latency creep). Until 2026-12-03 each was a skip.
+    const auto r = Run(EarlyLate(60, 120, 30, 40), 2, 120, 4, 5.0);
+    Expect(r.skipped == 0, "early frames 60x2@120: no generated frame skipped", double(r.skipped), 0);
+    Expect(r.max_latency_ms <= 14.4 + 2 * 8.34, "early frames 60x2@120: at most one vsync held", r.max_latency_ms, 31);
+  }
+  {
+    // A source faster than the capacity (70 fps x2 on 120 Hz) is not early, it is too fast: no hold, the latency does not creep.
+    const auto r = Run(Steady(70, 30), 2, 120, 4, 5.0);
+    Expect(r.max_latency_ms <= 30.0, "70x2@120: latency does not creep", r.max_latency_ms, 30);
   }
   {
     // Past the cap (readiness 120 ms): the latency stays at the cap and the generated frames give way, B never waits.

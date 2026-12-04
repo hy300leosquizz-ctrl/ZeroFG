@@ -120,6 +120,9 @@ class ZeroFGIndependentPresenter final {
     // GPU read. Completion exports the release after relinquishing the queue.
     VkSemaphore external_wait = VK_NULL_HANDLE;
     VkSemaphore external_release = VK_NULL_HANDLE;
+    // Timeline points for the two semaphores above on Apple; 0 for binary.
+    uint64_t external_wait_value = 0;
+    uint64_t external_release_value = 0;
     std::function<bool()> external_submitted;
     bool external_failure = false;
     // Set with a false return while the newest publication's Source copy is
@@ -296,6 +299,8 @@ class ZeroFGIndependentPresenter final {
     uint64_t submit_request_ns = 0;
     // Android sync_file exported from the Post completion signal. Ownership
 // transfers to the presenter on success. -1 is a valid already-signaled fence.
+    // On Apple acquire_fence_exported says the completion_semaphore point
+    // above is the Post's completion authority, and the fd stays -1.
     int acquire_fence_fd = -1;
     PostFailureStage failure_stage = PostFailureStage::kNone;
     VkResult vk_result = VK_SUCCESS;

@@ -21,6 +21,10 @@
 #if defined(__ANDROID__) && !defined(VK_USE_PLATFORM_ANDROID_KHR)
 #define VK_USE_PLATFORM_ANDROID_KHR
 #endif
+// The same for the Metal object sharing on Apple.
+#if defined(__APPLE__) && !defined(VK_USE_PLATFORM_METAL_EXT)
+#define VK_USE_PLATFORM_METAL_EXT
+#endif
 #include <vulkan/vulkan.h>
 
 namespace xe {
@@ -81,6 +85,7 @@ class VulkanDevice {
     bool ext_ANDROID_external_memory_android_hardware_buffer = false;
     bool ext_KHR_external_semaphore_fd = false;
     bool ext_GOOGLE_display_timing = false;
+    bool ext_EXT_metal_objects = false;
   };
   struct MemoryTypes {
     uint32_t device_local = 0;
@@ -190,6 +195,11 @@ class VulkanDevice {
   PFN_vkGetAndroidHardwareBufferPropertiesANDROID
   vkGetAndroidHardwareBufferPropertiesANDROID() const {
     return functions_.vkGetAndroidHardwareBufferPropertiesANDROID;
+  }
+#endif
+#if defined(VK_USE_PLATFORM_METAL_EXT)
+  PFN_vkExportMetalObjectsEXT vkExportMetalObjectsEXT() const {
+    return functions_.vkExportMetalObjectsEXT;
   }
 #endif
 

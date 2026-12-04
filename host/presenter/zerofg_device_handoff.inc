@@ -5,7 +5,7 @@ uint64_t HandoffNowNs() {
                       std::chrono::steady_clock::now().time_since_epoch())
                       .count());
 }
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
 class HandoffValidationWatch {
  public:
   explicit HandoffValidationWatch(const VulkanInstance* instance)
@@ -50,6 +50,7 @@ void HandoffClose(int& fd) {
   if (fd >= 0) close(fd);
   fd = -1;
 }
+#if XE_PLATFORM_ANDROID
 // Only sync_file polling, timeout zero. Never queries a pending Vulkan point.
 // 1=ready, 0=pending, -1=failed observation. An error is never readiness.
 int HandoffReady(int fd) {
@@ -60,6 +61,7 @@ int HandoffReady(int fd) {
   if (result < 0 || (p.revents & (POLLERR | POLLNVAL | POLLHUP))) return -1;
   return result == 1 && (p.revents & POLLIN) ? 1 : 0;
 }
+#endif
 void HandoffBarrier(VulkanDevice* d, VkCommandBuffer cmd, VkImage image,
                     VkImageLayout old_layout, VkImageLayout new_layout,
                     VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
@@ -82,6 +84,53 @@ void HandoffBarrier(VulkanDevice* d, VkCommandBuffer cmd, VkImage image,
   dependency.pImageMemoryBarriers = &barrier;
   d->vkCmdPipelineBarrier2()(cmd, &dependency);
 }
+#if XE_PLATFORM_APPLE
+// Apple (MoltenVK): A's handoff image is a Metal texture B imports, and every
+// signal is a point on a timeline whose Metal shared event both devices see.
+// Device B must be on another queue family than A: MoltenVK gives both devices
+// the same Metal queue for the same family and index, and B's wait would then
+// block A's signal behind it.
+bool HandoffTimeline(VulkanDevice* d, void* import_event, bool exportable,
+                     VkSemaphore& semaphore) {
+  VkExportMetalObjectCreateInfoEXT export_event = {
+      VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT};
+  export_event.exportObjectType =
+      VK_EXPORT_METAL_OBJECT_TYPE_METAL_SHARED_EVENT_BIT_EXT;
+  VkImportMetalSharedEventInfoEXT import = {
+      VK_STRUCTURE_TYPE_IMPORT_METAL_SHARED_EVENT_INFO_EXT};
+  import.mtlSharedEvent = static_cast<MTLSharedEvent_id>(import_event);
+  VkSemaphoreTypeCreateInfo type = {
+      VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+  type.pNext = import_event ? static_cast<const void*>(&import)
+               : exportable  ? static_cast<const void*>(&export_event)
+                             : nullptr;
+  type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+  VkSemaphoreCreateInfo info = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+  info.pNext = &type;
+  return d->functions().vkCreateSemaphore(d->device(), &info, nullptr,
+                                          &semaphore) == VK_SUCCESS;
+}
+void* HandoffSharedEvent(VulkanDevice* d, VkSemaphore semaphore) {
+  VkExportMetalSharedEventInfoEXT event = {
+      VK_STRUCTURE_TYPE_EXPORT_METAL_SHARED_EVENT_INFO_EXT};
+  event.semaphore = semaphore;
+  VkExportMetalObjectsInfoEXT info = {
+      VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT};
+  info.pNext = &event;
+  d->vkExportMetalObjectsEXT()(d->device(), &info);
+  return event.mtlSharedEvent;
+}
+// The Apple counterpart of HandoffReady: a counter query, which MoltenVK
+// answers from the shared event without waiting. A point of 0 is no work.
+int HandoffReached(VulkanDevice* d, VkSemaphore semaphore, uint64_t point) {
+  if (!point) return 1;
+  uint64_t value = 0;
+  if (d->vkGetSemaphoreCounterValue()(d->device(), semaphore, &value) !=
+      VK_SUCCESS)
+    return -1;
+  return value >= point ? 1 : 0;
+}
+#else
 bool HandoffSemaphore(VulkanDevice* d, bool exportable,
                       VkSemaphore& semaphore) {
   VkExportSemaphoreCreateInfo external = {
@@ -109,6 +158,7 @@ VkResult HandoffImport(VulkanDevice* d, VkSemaphore semaphore, int& fd) {
   if (result == VK_SUCCESS) fd = -1;  // Vulkan owns successful imports.
   return result;
 }
+#endif
 // Self-test content: a different value in every texel (an odd multiplier is a
 // bijection modulo 2^32), so any tiling, swizzle, compression or row-pitch
 // disagreement between the devices changes the readback. A uniform color
@@ -145,7 +195,7 @@ uint64_t ZeroFGDeviceHandoff::TimingWindow::Maximum() const {
 }
 
 struct ZeroFGDeviceHandoff::Pool {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   enum class State {
     kFree,
     kWriting,
@@ -162,7 +212,9 @@ struct ZeroFGDeviceHandoff::Pool {
   struct Slot {
     State state = State::kFree;
     uint64_t generation = 0;
+#if XE_PLATFORM_ANDROID
     AHardwareBuffer* ahb = nullptr;
+#endif
     Image a, b;
     VkCommandPool commands = VK_NULL_HANDLE;
     VkCommandBuffer command = VK_NULL_HANDLE;
@@ -170,6 +222,12 @@ struct ZeroFGDeviceHandoff::Pool {
     VkSemaphore b_wait = VK_NULL_HANDLE;
     VkSemaphore b_release = VK_NULL_HANDLE;
     int import_fd = -1, source_done_fd = -1, release_fd = -1;
+#if XE_PLATFORM_APPLE
+    // Timelines in place of the fds: A's copy signals source_done_value on
+    // a_signal (whose event b_wait imports), B signals release_value on
+    // b_release. Both are the slot's generation, so they only grow.
+    uint64_t source_done_value = 0, release_value = 0;
+#endif
     bool initialized = false;
     bool recreate_wait = false;
     ZeroFGIndependentPresenter::IngressSourcePublication metadata;
@@ -220,7 +278,7 @@ void ZeroFGDeviceHandoff::Fail(const char* op, VkResult result) {
       op, int32_t(result), b_->IsLost(), a_->IsLost());
 }
 void ZeroFGDeviceHandoff::FinalizePendingSourceLocked() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   if (!pending_finalize_.load(std::memory_order_acquire)) return;
   const PendingSourceFinalize pending = pending_source_finalize_;
   if (!pool_ || pending.slot >= kSlotCount ||
@@ -359,7 +417,7 @@ void ZeroFGDeviceHandoff::DestroyAfterIdle() {
   if (had_pool) Log();
 }
 void ZeroFGDeviceHandoff::DestroyPoolLocked() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   if (pool_) {
     for (auto& s : pool_->slots) {
       HandoffClose(s.import_fd);
@@ -382,7 +440,9 @@ void ZeroFGDeviceHandoff::DestroyPoolLocked() {
       if (s.a_signal) af.vkDestroySemaphore(a_->device(), s.a_signal, nullptr);
       if (s.commands)
         af.vkDestroyCommandPool(a_->device(), s.commands, nullptr);
+#if XE_PLATFORM_ANDROID
       if (s.ahb) AHardwareBuffer_release(s.ahb);
+#endif
     }
     pool_.reset();
   }
@@ -521,14 +581,108 @@ bool ZeroFGDeviceHandoff::CreatePool(VkExtent2D extent, uint32_t slot_count) {
       return false;
   }
   return true;
+#elif XE_PLATFORM_APPLE
+  if (pool_) return false;
+  pool_ = std::make_unique<Pool>();
+  pool_->extent = extent;
+  const VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                  VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                  VK_IMAGE_USAGE_SAMPLED_BIT;
+  for (uint32_t slot = 0; slot < slot_count && slot < kSlotCount; ++slot) {
+    auto& s = pool_->slots[slot];
+    // A owns the texture; B wraps the same MTLTexture. Exactly the same create
+    // info on both sides otherwise.
+    MTLTexture_id texture = nullptr;
+    for (int side = 0; side < 2; ++side) {
+      auto* d = side ? b_ : a_;
+      auto& target = side ? s.b : s.a;
+      const auto& f = d->functions();
+      VkExportMetalObjectCreateInfoEXT export_texture = {
+          VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT};
+      export_texture.exportObjectType =
+          VK_EXPORT_METAL_OBJECT_TYPE_METAL_TEXTURE_BIT_EXT;
+      VkImportMetalTextureInfoEXT import_texture = {
+          VK_STRUCTURE_TYPE_IMPORT_METAL_TEXTURE_INFO_EXT};
+      import_texture.plane = VK_IMAGE_ASPECT_PLANE_0_BIT;
+      import_texture.mtlTexture = texture;
+      VkImageCreateInfo info = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+      info.pNext = side ? static_cast<const void*>(&import_texture)
+                        : static_cast<const void*>(&export_texture);
+      info.imageType = VK_IMAGE_TYPE_2D;
+      info.format = VulkanPresenter::kGuestOutputFormat;
+      info.extent = {extent.width, extent.height, 1};
+      info.mipLevels = info.arrayLayers = 1;
+      info.samples = VK_SAMPLE_COUNT_1_BIT;
+      info.tiling = VK_IMAGE_TILING_OPTIMAL;
+      info.usage = usage;
+      info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+      info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+      if (!util::CreateDedicatedAllocationImage(
+              d, info, util::MemoryPurpose::kDeviceLocal, target.image,
+              target.memory))
+        return false;
+      if (!side) {
+        VkExportMetalTextureInfoEXT exported = {
+            VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT};
+        exported.image = target.image;
+        exported.plane = VK_IMAGE_ASPECT_PLANE_0_BIT;
+        VkExportMetalObjectsInfoEXT objects = {
+            VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT};
+        objects.pNext = &exported;
+        a_->vkExportMetalObjectsEXT()(a_->device(), &objects);
+        texture = exported.mtlTexture;
+        if (!texture) return false;
+      }
+      VkImageViewCreateInfo view = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+      view.image = target.image;
+      view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+      view.format = info.format;
+      view.subresourceRange = util::InitializeSubresourceRange();
+      if (f.vkCreateImageView(d->device(), &view, nullptr, &target.view) !=
+          VK_SUCCESS)
+        return false;
+    }
+    VkCommandPoolCreateInfo commands = {
+        VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    commands.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+    commands.queueFamilyIndex = a_->queue_family_graphics_compute();
+    if (a_->functions().vkCreateCommandPool(a_->device(), &commands, nullptr,
+                                            &s.commands) != VK_SUCCESS)
+      return false;
+    VkCommandBufferAllocateInfo allocate = {
+        VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    allocate.commandPool = s.commands;
+    allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocate.commandBufferCount = 1;
+    if (a_->functions().vkAllocateCommandBuffers(a_->device(), &allocate,
+                                                 &s.command) != VK_SUCCESS ||
+        !HandoffTimeline(a_, nullptr, true, s.a_signal))
+      return false;
+    void* const event = HandoffSharedEvent(a_, s.a_signal);
+    if (!event || !HandoffTimeline(b_, event, false, s.b_wait) ||
+        !HandoffTimeline(b_, nullptr, false, s.b_release))
+      return false;
+  }
+  return true;
 #else
   return false;
 #endif
 }
 
 bool ZeroFGDeviceHandoff::SelfTest() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   HandoffValidationWatch validation(a_->vulkan_instance());
+#if XE_PLATFORM_APPLE
+  if (!a_->properties().synchronization2 || !a_->vkCmdPipelineBarrier2() ||
+      !a_->vkDeviceWaitIdle() || !a_->vkExportMetalObjectsEXT() ||
+      !a_->vkGetSemaphoreCounterValue() || !b_->vkGetSemaphoreCounterValue() ||
+      !b_->vkCmdPipelineBarrier2() || !b_->vkDeviceWaitIdle() ||
+      a_->queue_family_graphics_compute() ==
+          b_->queue_family_graphics_compute()) {
+    Fail("self_test_capabilities", VK_ERROR_FEATURE_NOT_PRESENT);
+    return false;
+  }
+#else
   if (!a_->properties().synchronization2 || !a_->vkCmdPipelineBarrier2() ||
       !a_->vkDeviceWaitIdle() || !a_->vkGetSemaphoreFdKHR() ||
       !a_->vkGetAndroidHardwareBufferPropertiesANDROID() ||
@@ -540,6 +694,7 @@ bool ZeroFGDeviceHandoff::SelfTest() {
     Fail("self_test_capabilities", VK_ERROR_FEATURE_NOT_PRESENT);
     return false;
   }
+#endif
   auto get_ids = [](VulkanDevice* d, VkPhysicalDeviceIDProperties& ids) {
     const auto* instance = d->vulkan_instance();
     auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
@@ -550,6 +705,10 @@ bool ZeroFGDeviceHandoff::SelfTest() {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
     properties.pNext = &ids;
     query(d->physical_device(), &properties);
+#if XE_PLATFORM_APPLE
+    // Metal objects need no external semaphore handle type.
+    return true;
+#else
     auto external_query =
         reinterpret_cast<PFN_vkGetPhysicalDeviceExternalSemaphoreProperties>(
             instance->functions().vkGetInstanceProcAddr(
@@ -565,6 +724,7 @@ bool ZeroFGDeviceHandoff::SelfTest() {
     const auto required = VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT |
                           VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT;
     return (support.externalSemaphoreFeatures & required) == required;
+#endif
   };
   VkPhysicalDeviceIDProperties ids_a = {
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
@@ -609,8 +769,8 @@ bool ZeroFGDeviceHandoff::SelfTest() {
   XELOGI(
       "ZeroFGDeviceSplit self_test={} pattern=unique_per_texel "
       "extents=1280x720,1283x723 reads=copy_exact,blit_within_1 "
-      "GPU_wait=sync_fd ownership=EXTERNAL game_publications_armed=false",
-      pass ? "PASS" : "FAIL");
+      "GPU_wait={} ownership=EXTERNAL game_publications_armed=false",
+      pass ? "PASS" : "FAIL", XE_PLATFORM_APPLE ? "timeline" : "sync_fd");
   if (!pass)
     Fail("self_test_content_or_submit", VK_ERROR_INITIALIZATION_FAILED);
   return pass;
@@ -621,7 +781,7 @@ bool ZeroFGDeviceHandoff::SelfTest() {
 }
 
 bool ZeroFGDeviceHandoff::SelfTestExtent(VkExtent2D extent) {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   const auto& af = a_->functions();
   const auto& f = b_->functions();
   const uint32_t texel_count = extent.width * extent.height;
@@ -662,6 +822,15 @@ bool ZeroFGDeviceHandoff::SelfTestExtent(VkExtent2D extent) {
     submit.pCommandBuffers = &s.command;
     submit.signalSemaphoreCount = 1;
     submit.pSignalSemaphores = &s.a_signal;
+#if XE_PLATFORM_APPLE
+    // The pool is new, so its timelines start at 0.
+    const uint64_t self_test_point = 1;
+    VkTimelineSemaphoreSubmitInfo a_timeline = {
+        VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+    a_timeline.signalSemaphoreValueCount = 1;
+    a_timeline.pSignalSemaphoreValues = &self_test_point;
+    submit.pNext = &a_timeline;
+#endif
     {
       auto queue = a_->AcquireQueue(a_->queue_family_graphics_compute(), 0);
       VkResult result =
@@ -669,10 +838,12 @@ bool ZeroFGDeviceHandoff::SelfTestExtent(VkExtent2D extent) {
       a_submitted = result == VK_SUCCESS;
       if (!a_submitted) break;
     }
+#if XE_PLATFORM_ANDROID
     // The Source queue lock is released before the fd export.
     if (HandoffExport(a_, s.a_signal, s.import_fd) != VK_SUCCESS ||
         HandoffImport(b_, s.b_wait, s.import_fd) != VK_SUCCESS)
       break;
+#endif
     // B reads twice: an exact copy, and the blit the game ingress uses into a
     // B-local image, which is then copied out as well.
     VkImageCreateInfo target_info = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -768,6 +939,13 @@ bool ZeroFGDeviceHandoff::SelfTestExtent(VkExtent2D extent) {
     submit.waitSemaphoreCount = 1;
     submit.pWaitSemaphores = &s.b_wait;
     submit.pWaitDstStageMask = &wait_stage;
+#if XE_PLATFORM_APPLE
+    VkTimelineSemaphoreSubmitInfo b_timeline = {
+        VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+    b_timeline.waitSemaphoreValueCount = 1;
+    b_timeline.pWaitSemaphoreValues = &self_test_point;
+    submit.pNext = &b_timeline;
+#endif
     {
       auto queue = b_->AcquireQueue(b_->queue_family_graphics_compute(), 0);
       VkResult result =
@@ -833,7 +1011,7 @@ bool ZeroFGDeviceHandoff::SelfTestExtent(VkExtent2D extent) {
 
 bool ZeroFGDeviceHandoff::RecordSource(uint32_t index, VkImage source,
                                        VkBuffer test_pattern) {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   auto& s = pool_->slots[index];
   const auto& f = a_->functions();
   if (f.vkResetCommandPool(a_->device(), s.commands, 0) != VK_SUCCESS)
@@ -901,13 +1079,18 @@ bool ZeroFGDeviceHandoff::RecordSource(uint32_t index, VkImage source,
 }
 
 bool ZeroFGDeviceHandoff::Reclaim(uint32_t index) {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   auto& s = pool_->slots[index];
   if (s.state == Pool::State::kFree) return true;
   if ((s.state != Pool::State::kPublished && s.state != Pool::State::kReleased))
     return false;
+#if XE_PLATFORM_APPLE
+  const int source_ready = HandoffReached(a_, s.a_signal, s.source_done_value);
+  const int release_ready = HandoffReached(b_, s.b_release, s.release_value);
+#else
   const int source_ready = HandoffReady(s.source_done_fd);
   const int release_ready = HandoffReady(s.release_fd);
+#endif
   if (source_ready < 0 || release_ready < 0) {
     ++release_failures_;
     s.state = Pool::State::kPoisoned;
@@ -952,7 +1135,7 @@ const VkSubmitInfo* ZeroFGDeviceHandoff::PrepareSource(uint32_t mailbox,
     source_record_lock_.unlock();
     return nullptr;
   }
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   const uint64_t prepare_begin_ns = HandoffNowNs();
   uint32_t selected = UINT32_MAX;
   uint64_t selected_generation = 0;
@@ -1018,6 +1201,14 @@ const VkSubmitInfo* ZeroFGDeviceHandoff::PrepareSource(uint32_t mailbox,
         source_submit_.pCommandBuffers = &s.command;
         source_submit_.signalSemaphoreCount = 1;
         source_submit_.pSignalSemaphores = &s.a_signal;
+#if XE_PLATFORM_APPLE
+        source_signal_value_ = s.generation;
+        source_timeline_submit_ = {
+            VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+        source_timeline_submit_.signalSemaphoreValueCount = 1;
+        source_timeline_submit_.pSignalSemaphoreValues = &source_signal_value_;
+        source_submit_.pNext = &source_timeline_submit_;
+#endif
         uint64_t occupied = 0;
         for (const auto& slot : pool_->slots)
           occupied += slot.state != Pool::State::kFree;
@@ -1071,7 +1262,7 @@ const VkSubmitInfo* ZeroFGDeviceHandoff::PrepareSource(uint32_t mailbox,
 
 void ZeroFGDeviceHandoff::SourceSubmitted(VkResult result, uint64_t queue_ns,
                                           uint64_t submit_ns) {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   if (recording_ == UINT32_MAX || !source_record_lock_.owns_lock()) return;
   const uint32_t recording = recording_;
   const uint64_t generation = recording_generation_;
@@ -1089,6 +1280,10 @@ void ZeroFGDeviceHandoff::SourceSubmitted(VkResult result, uint64_t queue_ns,
     }
     auto& s = pool_->slots[recording];
     s.initialized = true;
+#if XE_PLATFORM_APPLE
+    // Nothing to export: the submit signaled the slot's generation.
+    s.source_done_value = generation;
+#else
     uint64_t begin = HandoffNowNs();
     result = HandoffExport(a_, s.a_signal, s.import_fd);
     export_ns = HandoffNowNs() - begin;
@@ -1098,6 +1293,7 @@ void ZeroFGDeviceHandoff::SourceSubmitted(VkResult result, uint64_t queue_ns,
       if (s.import_fd >= 0 && s.source_done_fd < 0)
         result = VK_ERROR_TOO_MANY_OBJECTS;
     }
+#endif
   }
   {
     // Lossless backpressure: the Source waits for the pool mutex.
@@ -1151,7 +1347,7 @@ bool ZeroFGDeviceHandoff::Publish(
   // Lossless backpressure: the Source waits for the pool mutex.
   std::unique_lock<std::mutex> lock;
   AcquireSourcePoolLock(lock);
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   FinalizePendingSourceLocked();
   // Bounded depth (SetPublishDepth, 1 by default): publish only once fewer
   // publications than that wait for B. Its head is the oldest, which B's
@@ -1171,7 +1367,11 @@ bool ZeroFGDeviceHandoff::Publish(
         head = i;
     }
     if (pending < publish_depth_) break;
+#if XE_PLATFORM_APPLE
+    const auto& head_slot = pool_->slots[head];
+#else
     const int head_done_fd = pool_->slots[head].source_done_fd;
+#endif
     // B defers the head until its copy has finished on A (Acquire never puts
     // a pending cross-device dependency on B's queue). While that copy is
     // still running, the Source is waiting for its own GPU, the game's frame
@@ -1182,7 +1382,13 @@ bool ZeroFGDeviceHandoff::Publish(
     // lattice then ran ahead of the content, R and S out back to back. Only a
     // finished head that B has not taken yet is ZeroFG's backpressure. The fd
     // is read under the pool lock that Acquire takes before it closes it.
+#if XE_PLATFORM_APPLE
+    const bool head_copy_done =
+        HandoffReached(a_, head_slot.a_signal, head_slot.source_done_value) ==
+        1;
+#else
     const bool head_copy_done = HandoffReady(head_done_fd) == 1;
+#endif
     const uint64_t wait_begin_ns = HandoffNowNs();
     publish_cv_.wait_for(lock, std::chrono::milliseconds(1));
     const uint64_t waited_ns = HandoffNowNs() - wait_begin_ns;
@@ -1275,7 +1481,7 @@ void ZeroFGDeviceHandoff::AddSourceBackpressureWait(uint64_t wait_ns) {
 
 void ZeroFGDeviceHandoff::AbortLease(uint32_t index, uint64_t generation) {
   std::lock_guard<std::mutex> lock(mutex_);  // B only; Source always try-locks.
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   if (!pool_) return;  // The pool, and this slot's state, are already gone.
   auto& s = pool_->slots[index];
   if (s.generation != generation || s.state != Pool::State::kAcquired) {
@@ -1289,7 +1495,7 @@ void ZeroFGDeviceHandoff::AbortLease(uint32_t index, uint64_t generation) {
 
 bool ZeroFGDeviceHandoff::ReleaseLease(uint32_t index, uint64_t generation) {
   std::lock_guard<std::mutex> lock(mutex_);
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   if (!pool_) {
     ++aba_failures_;
     return false;
@@ -1299,9 +1505,15 @@ bool ZeroFGDeviceHandoff::ReleaseLease(uint32_t index, uint64_t generation) {
     ++aba_failures_;
     return false;
   }
+#if XE_PLATFORM_APPLE
+  // B's ingress submit signaled the generation on b_release.
+  s.release_value = s.generation;
+  const VkResult result = VK_SUCCESS;
+#else
   uint64_t begin = HandoffNowNs();
   VkResult result = HandoffExport(b_, s.b_release, s.release_fd);
   release_ns_ += HandoffNowNs() - begin;
+#endif
   if (result != VK_SUCCESS) {
     ++release_failures_;
     s.state = Pool::State::kPoisoned;
@@ -1322,7 +1534,7 @@ bool ZeroFGDeviceHandoff::Acquire(
   std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
   if (!lock.owns_lock() || failed() || !armed_.load(std::memory_order_acquire))
     return false;
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   FinalizePendingSourceLocked();
   uint64_t desired = desired_extent_.load(std::memory_order_acquire);
   if (!desired) return false;
@@ -1360,7 +1572,13 @@ bool ZeroFGDeviceHandoff::Acquire(
   }
   // Nothing published: no retry, the next publication wakes the presenter.
   if (selected == UINT32_MAX) return true;
+#if XE_PLATFORM_APPLE
+  const int head_ready =
+      HandoffReached(a_, pool_->slots[selected].a_signal,
+                     pool_->slots[selected].source_done_value);
+#else
   const int head_ready = HandoffReady(pool_->slots[selected].source_done_fd);
+#endif
   if (head_ready < 0) {
     ++release_failures_;
     Fail("acquire_fd_observation", VK_ERROR_UNKNOWN);
@@ -1373,6 +1591,10 @@ bool ZeroFGDeviceHandoff::Acquire(
   }
   const uint64_t ready_seen_ns = HandoffNowNs();
   auto& s = pool_->slots[selected];
+#if XE_PLATFORM_APPLE
+  // b_wait imports a_signal's event for good: nothing to import per frame.
+  s.recreate_wait = false;
+#else
   if (s.recreate_wait) {
     b_->functions().vkDestroySemaphore(b_->device(), s.b_wait, nullptr);
     s.b_wait = VK_NULL_HANDLE;
@@ -1391,6 +1613,7 @@ bool ZeroFGDeviceHandoff::Acquire(
     Fail("B_import", result);
     return false;
   }
+#endif
   // This acquisition's poll is the first sight of the completed Source copy:
   // a host upper bound on its completion, at most one retry interval late when
   // an earlier attempt saw it pending. No fd is kept for the observation.
@@ -1415,6 +1638,10 @@ bool ZeroFGDeviceHandoff::Acquire(
   output.mailbox_acquisition = lease;
   output.external_wait = s.b_wait;
   output.external_release = s.b_release;
+#if XE_PLATFORM_APPLE
+  output.external_wait_value = s.source_done_value;
+  output.external_release_value = s.generation;
+#endif
   output.external_submitted = [lease]() { return lease->Submit(); };
   output.handoff_ready = std::move(observation);
   // Defer the formatting/logging until the B caller has left this pool lock.

@@ -16,11 +16,15 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
 
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
 #include <errno.h>
 #include <poll.h>
 #include <sys/resource.h>
 #include <unistd.h>
+#endif
+#if XE_PLATFORM_APPLE
+#include <pthread.h>
+#include <time.h>
 #endif
 
 namespace xe {
@@ -34,6 +38,35 @@ uint64_t EgressMonotonicTimeNs() {
                       std::chrono::steady_clock::now().time_since_epoch())
                       .count());
 }
+
+#if XE_PLATFORM_APPLE
+// MoltenVK takes and reports present times on Core Animation's host clock
+// (mach_absolute_time), which stops while the device sleeps; steady_clock is
+// CLOCK_MONOTONIC_RAW and keeps counting. This is how far it has run ahead.
+int64_t DisplayClockLagNs() {
+  return int64_t(EgressMonotonicTimeNs()) -
+         int64_t(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+}
+
+uint64_t ToDisplayClockNs(uint64_t steady_ns, int64_t lag_ns) {
+  if (!steady_ns) {
+    return 0;
+  }
+  const int64_t display_ns = int64_t(steady_ns) - lag_ns;
+  return display_ns > 0 ? uint64_t(display_ns) : 0;
+}
+
+uint64_t FromDisplayClockNs(uint64_t display_ns, int64_t lag_ns) {
+  if (!display_ns || display_ns == UINT64_MAX) {
+    return display_ns;
+  }
+  return uint64_t(int64_t(display_ns) + lag_ns);
+}
+
+// Core Animation shows none of the frames while their targets stay about
+// 35 ms or more ahead of the present call, and nothing reports it.
+constexpr uint64_t kPresentLeadMaxNs = 30000000ull;
+#endif
 
 }  // namespace
 
@@ -197,9 +230,14 @@ ZeroFGMainSurfaceEgress::ZeroFGMainSurfaceEgress(
 ZeroFGMainSurfaceEgress::~ZeroFGMainSurfaceEgress() { Stop(); }
 
 bool ZeroFGMainSurfaceEgress::Start() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   if (started_ || stopped_ || !slot_count_ || surface_ == VK_NULL_HANDLE ||
-      !device_->vkCmdPipelineBarrier2() || !device_->vkGetSemaphoreFdKHR()) {
+      !device_->vkCmdPipelineBarrier2() ||
+#if XE_PLATFORM_APPLE
+      !device_->vkGetSemaphoreCounterValue()) {
+#else
+      !device_->vkGetSemaphoreFdKHR()) {
+#endif
     return started_;
   }
   const VulkanDevice::Functions& dfn = device_->functions();
@@ -232,12 +270,20 @@ bool ZeroFGMainSurfaceEgress::Start() {
       XELOGE("ZeroFGMainSurface copy context {} acquire semaphore failed", i);
       return false;
     }
+    VkSemaphoreCreateInfo copy_done_info = {
+        VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+#if XE_PLATFORM_APPLE
+    // Apple: a timeline, observed with a counter query (no sync_file).
+    VkSemaphoreTypeCreateInfo copy_done_type = {
+        VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+    copy_done_type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    copy_done_info.pNext = &copy_done_type;
+#else
     VkExportSemaphoreCreateInfo export_info = {
         VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO};
     export_info.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
-    VkSemaphoreCreateInfo copy_done_info = {
-        VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     copy_done_info.pNext = &export_info;
+#endif
     if (dfn.vkCreateSemaphore(device, &copy_done_info, nullptr,
                               &context.copy_done_semaphore) != VK_SUCCESS) {
       XELOGE("ZeroFGMainSurface copy context {} copy-done semaphore failed",
@@ -260,7 +306,7 @@ bool ZeroFGMainSurfaceEgress::Start() {
 }
 
 void ZeroFGMainSurfaceEgress::Stop() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   if (stopped_) {
     return;
   }
@@ -422,7 +468,7 @@ ZeroFGMainSurfaceEgress::Stats ZeroFGMainSurfaceEgress::SnapshotStats() const {
 }
 
 void ZeroFGMainSurfaceEgress::ThreadMain() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   ApplyThreadPriority();
   {
     std::unique_lock<std::mutex> lock(mutex_);
@@ -456,7 +502,7 @@ void ZeroFGMainSurfaceEgress::ThreadMain() {
 }
 
 bool ZeroFGMainSurfaceEgress::CreateSwapchain() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   const VulkanInstance::Functions& ifn =
       device_->vulkan_instance()->functions();
   const VkPhysicalDevice physical_device = device_->physical_device();
@@ -780,7 +826,7 @@ void ZeroFGMainSurfaceEgress::Serve() {
 
 bool ZeroFGMainSurfaceEgress::ServeRequest(const Request& request,
                                            bool probe) {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   if (request.slot >= slot_count_ || request.image == VK_NULL_HANDLE) {
     Fail(Failure::kSlotReuse, 0);
     Abandon(request);
@@ -959,6 +1005,12 @@ bool ZeroFGMainSurfaceEgress::ServeRequest(const Request& request,
       VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
   timeline_info.waitSemaphoreValueCount = wait_count;
   timeline_info.pWaitSemaphoreValues = wait_values;
+#if XE_PLATFORM_APPLE
+  // render_done is binary (its value is ignored); copy_done is a timeline.
+  const uint64_t signal_values[2] = {0, context.copy_done_value + 1};
+  timeline_info.signalSemaphoreValueCount = 2;
+  timeline_info.pSignalSemaphoreValues = signal_values;
+#endif
   VkSubmitInfo submit_info = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
   submit_info.pNext = &timeline_info;
   submit_info.waitSemaphoreCount = wait_count;
@@ -973,7 +1025,9 @@ bool ZeroFGMainSurfaceEgress::ServeRequest(const Request& request,
   uint64_t present_call_ns = 0;
   uint64_t present_ns = 0;
   bool keep_serving = true;
+#if !XE_PLATFORM_APPLE
   int copy_done_fd = -1;
+#endif
   uint64_t submit_ns = 0;
   {
     const VulkanDevice::Queue::Acquisition queue =
@@ -999,6 +1053,13 @@ bool ZeroFGMainSurfaceEgress::ServeRequest(const Request& request,
       return false;
     }
     submit_ns = EgressMonotonicTimeNs();
+#if XE_PLATFORM_APPLE
+    ++context.copy_done_value;
+    context.in_flight = true;
+    context.sequence_id = request.sequence_id;
+    context.submit_ns = submit_ns;
+    context.copy_done_fd = -1;
+#else
     VkSemaphoreGetFdInfoKHR fd_info = {
         VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR};
     fd_info.semaphore = context.copy_done_semaphore;
@@ -1019,6 +1080,7 @@ bool ZeroFGMainSurfaceEgress::ServeRequest(const Request& request,
       // -1 is a valid already-signaled sync_file.
       context.copy_done_fd = copy_done_fd;
     }
+#endif
     VkPresentTimeGOOGLE present_time = {};
     present_time.presentID = uint32_t(request.sequence_id);
     // The Apocalypse Guard may raise it; request.desired_present_ns stays the
@@ -1042,6 +1104,15 @@ bool ZeroFGMainSurfaceEgress::ServeRequest(const Request& request,
                       context.assigned_vsync_ns);
       }
     }
+#if XE_PLATFORM_APPLE
+    // Every target above is on steady_clock. Unconverted, a present after any
+    // sleep is held by Core Animation for that long and its image never
+    // returns to the swapchain.
+    present_time.desiredPresentTime = ToDisplayClockNs(
+        std::min<uint64_t>(present_time.desiredPresentTime,
+                           EgressMonotonicTimeNs() + kPresentLeadMaxNs),
+        DisplayClockLagNs());
+#endif
     VkPresentTimesInfoGOOGLE present_times = {
         VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE};
     present_times.swapchainCount = 1;
@@ -1852,12 +1923,33 @@ void ZeroFGMainSurfaceEgress::Abandon(const Request& request) {
 }
 
 void ZeroFGMainSurfaceEgress::PollCopyCompletions() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   for (uint32_t i = 0; i < slot_count_; ++i) {
     CopyContext& context = contexts_[i];
     if (!context.in_flight || context.copy_done_fd == -2) {
       continue;
     }
+#if XE_PLATFORM_APPLE
+    {
+      uint64_t completed = 0;
+      if (device_->vkGetSemaphoreCounterValue()(
+              device_->device(), context.copy_done_semaphore, &completed) !=
+          VK_SUCCESS) {
+        // No proof that the copy stopped reading the FinalOutput: keep it
+        // owned and fail open rather than recycle it under a live read.
+        {
+          std::lock_guard<std::mutex> lock(stats_mutex_);
+          ++counters_.copy_fence_errors;
+        }
+        context.copy_done_fd = -2;
+        Fail(Failure::kCopyFenceExport, -1);
+        continue;
+      }
+      if (completed < context.copy_done_value) {
+        continue;
+      }
+    }
+#else
     if (context.copy_done_fd >= 0) {
       pollfd descriptor = {context.copy_done_fd, POLLIN, 0};
       const int result = poll(&descriptor, 1, 0);
@@ -1880,6 +1972,7 @@ void ZeroFGMainSurfaceEgress::PollCopyCompletions() {
       close(context.copy_done_fd);
       context.copy_done_fd = -1;
     }
+#endif
     context.in_flight = false;
     const uint64_t now_ns = EgressMonotonicTimeNs();
     {
@@ -1964,6 +2057,19 @@ void ZeroFGMainSurfaceEgress::MaybePollTimings(bool force) {
     return;
   }
   count = std::min(count, uint32_t(timings.size()));
+#if XE_PLATFORM_APPLE
+  // Back onto steady_clock, which every time compared below is on.
+  const int64_t display_lag_ns = DisplayClockLagNs();
+  for (uint32_t i = 0; i < count; ++i) {
+    VkPastPresentationTimingGOOGLE& timing = timings[i];
+    timing.desiredPresentTime =
+        FromDisplayClockNs(timing.desiredPresentTime, display_lag_ns);
+    timing.actualPresentTime =
+        FromDisplayClockNs(timing.actualPresentTime, display_lag_ns);
+    timing.earliestPresentTime =
+        FromDisplayClockNs(timing.earliestPresentTime, display_lag_ns);
+  }
+#endif
   for (uint32_t i = 0; i < count; ++i) {
     const VkPastPresentationTimingGOOGLE& timing = timings[i];
     TimingRecord* record = nullptr;
@@ -2561,7 +2667,16 @@ bool ZeroFGMainSurfaceEgress::AnyCopyInFlight() const {
 }
 
 void ZeroFGMainSurfaceEgress::ApplyThreadPriority() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_APPLE
+  // Darwin has no per-thread nice: ask for the user-interactive QoS class.
+  const bool set_ok =
+      !elevated_priority_ ||
+      pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) == 0;
+  XELOGI(
+      "ZeroFGMainSurface egress thread priority qos=user_interactive "
+      "requested={} set_ok={}",
+      elevated_priority_, set_ok);
+#elif XE_PLATFORM_ANDROID
   // Same ladder as the presenter thread: FIFO acquire and present must not
   // lose a vertical blank to the Source's threads.
   static constexpr int kElevatedNiceLadder[] = {-20, -19, -16, -12,

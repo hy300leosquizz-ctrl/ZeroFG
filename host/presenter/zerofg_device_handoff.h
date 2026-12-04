@@ -1,4 +1,5 @@
-// Host-only AHB/sync_fd bridge between Source A and presenter B.
+// Host-only bridge between Source A and presenter B: AHB/sync_fd on Android,
+// Metal textures and shared-event timelines on Apple.
 #ifndef XENIA_UI_VULKAN_ZEROFG_DEVICE_HANDOFF_H_
 #define XENIA_UI_VULKAN_ZEROFG_DEVICE_HANDOFF_H_
 
@@ -94,6 +95,10 @@ class ZeroFGDeviceHandoff {
   uint32_t publication_slot_ = UINT32_MAX;
   uint32_t source_mailbox_ = UINT32_MAX;
   VkSubmitInfo source_submit_ = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  // Apple: the timeline point source_submit_ signals on the slot's a_signal.
+  VkTimelineSemaphoreSubmitInfo source_timeline_submit_ = {
+      VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+  uint64_t source_signal_value_ = 0;
   uint64_t published_ = 0, acquired_ = 0, released_ = 0;
   uint64_t skip_no_slot_ = 0, high_water_ = 0;
   std::atomic<uint64_t> skip_busy_{0};

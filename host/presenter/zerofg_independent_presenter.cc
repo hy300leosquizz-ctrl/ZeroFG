@@ -33,12 +33,15 @@
 #include "xenia/ui/vulkan/zerofg_config.h"
 #include "xenia/ui/vulkan/zerofg_main_surface_egress.h"
 
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
 #include <errno.h>
 #include <poll.h>
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
+#if XE_PLATFORM_APPLE
+#include <pthread.h>
+#endif
 
 #include "emulator.h"
 #include "xenia/ui/vulkan/vulkan_util.h"
@@ -50,12 +53,12 @@ namespace vulkan {
 
 ZeroFGIndependentPresenter::HandoffReadyObservation::
     ~HandoffReadyObservation() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   if (fd >= 0) close(fd);
 #endif
 }
 uint64_t ZeroFGIndependentPresenter::HandoffReadyObservation::Observe() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   if (first_seen_ready_ns || error) return first_seen_ready_ns;
   if (fd >= 0) {
     pollfd descriptor = {fd, POLLIN, 0};
@@ -79,7 +82,7 @@ uint64_t ZeroFGIndependentPresenter::HandoffReadyObservation::Observe() {
   return first_seen_ready_ns;
 }
 
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
 namespace {
 
 uint64_t PresenterMonotonicTimeNs() {
@@ -1775,6 +1778,23 @@ struct ZeroFGIndependentPresenter::Impl {
     // observation, per-slot and per-context completion timelines, three
     // Synthetic chains, all on device B.
     const VulkanDevice::Extensions& extensions = vulkan_device->extensions();
+#if XE_PLATFORM_APPLE
+    // Apple: Metal objects move the frames, and every completion is observed
+    // on a timeline (zerofg_completion_owner.h).
+    if (!extensions.ext_EXT_metal_objects ||
+        !vulkan_device->properties().timelineSemaphore ||
+        !vulkan_device->vkExportMetalObjectsEXT() ||
+        !vulkan_device->vkGetSemaphoreCounterValue()) {
+      XELOGW(
+          "ZeroFGC0: unavailable Vulkan capabilities metal_objects={} "
+          "timeline={} metal_export={} timeline_query={}",
+          extensions.ext_EXT_metal_objects,
+          vulkan_device->properties().timelineSemaphore,
+          bool(vulkan_device->vkExportMetalObjectsEXT()),
+          bool(vulkan_device->vkGetSemaphoreCounterValue()));
+      return false;
+    }
+#else
     if (!extensions.ext_ANDROID_external_memory_android_hardware_buffer ||
         !extensions.ext_KHR_external_semaphore_fd ||
         !vulkan_device->properties().timelineSemaphore ||
@@ -1827,6 +1847,7 @@ struct ZeroFGIndependentPresenter::Impl {
       XELOGW("ZeroFGC0: Android sync_file semaphore export is unsupported");
       return false;
     }
+#endif
 
     VkSemaphoreTypeCreateInfo timeline_type = {
         VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
@@ -2332,8 +2353,8 @@ struct ZeroFGIndependentPresenter::Impl {
         VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
     const bool external = source.external_wait != VK_NULL_HANDLE;
     const VkSemaphore signals[2] = {source_timeline, source.external_release};
-    const uint64_t values[2] = {signal_value, 0};
-    const uint64_t wait_value = 0;
+    const uint64_t values[2] = {signal_value, source.external_release_value};
+    const uint64_t wait_value = source.external_wait_value;
     const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     timeline_submit.signalSemaphoreValueCount = external ? 2 : 1;
     timeline_submit.pSignalSemaphoreValues = values;
@@ -5776,6 +5797,41 @@ struct ZeroFGIndependentPresenter::Impl {
     return result > 0;
   }
 
+  // A Post's completion authority: its sync_file, or on Apple the timeline
+  // point it signaled, read with a counter query that never waits there.
+  bool PostCompletionObservable(const PostJob& job) const {
+#if XE_PLATFORM_APPLE
+    return job.submit.acquire_fence_exported &&
+           job.submit.completion_semaphore != VK_NULL_HANDLE &&
+           job.submit.signal_value != 0;
+#else
+    return job.completion_fence_fd >= 0;
+#endif
+  }
+
+  bool IsPostCompletionReady(const PostJob& job,
+                             bool* observed_signal_out = nullptr,
+                             bool* observation_error_out = nullptr) {
+#if XE_PLATFORM_APPLE
+    uint64_t completed = 0;
+    const bool queried =
+        vulkan_device->vkGetSemaphoreCounterValue()(
+            vulkan_device->device(), job.submit.completion_semaphore,
+            &completed) == VK_SUCCESS;
+    const bool signaled = queried && completed >= job.submit.signal_value;
+    if (observed_signal_out) {
+      *observed_signal_out = signaled;
+    }
+    if (observation_error_out) {
+      *observation_error_out = !queried;
+    }
+    return signaled;
+#else
+    return IsReleaseFenceReady(job.completion_fence_fd, observed_signal_out,
+                               observation_error_out);
+#endif
+  }
+
   // Wait-side falsifier classes, ordered so a Generation's class is the
   // maximum of its two inputs' classes.
   enum InputReadiness : size_t {
@@ -6030,8 +6086,9 @@ struct ZeroFGIndependentPresenter::Impl {
     const uint32_t signal_semaphore_count = signal_capture_sync_fd ? 2 : 1;
     // VUID-VkSubmitInfo-pNext-03241: with a timeline among the signaled
     // semaphores, provide one value per signal semaphore. The value paired
-    // with the binary sync_fd semaphore is ignored.
-    const uint64_t signal_values[2] = {signal_value, 0};
+    // with the binary sync_fd semaphore is ignored (Apple: its timeline point).
+    const uint64_t signal_values[2] = {
+        signal_value, residency.completion.sync_signal_value()};
     VkTimelineSemaphoreSubmitInfo timeline_submit = {
         VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
     timeline_submit.waitSemaphoreValueCount = 1;
@@ -14945,9 +15002,8 @@ struct ZeroFGIndependentPresenter::Impl {
       ++post_sync_fd_poll_total;
       const bool teardown_idle = vulkan_device->zerofg_teardown_idle();
       bool post_fence_observation_error = false;
-      if (job.completion_fence_fd >= 0 && !teardown_idle &&
-          !IsReleaseFenceReady(job.completion_fence_fd,
-                               &post_fence_observed_signaled,
+      if (PostCompletionObservable(job) && !teardown_idle &&
+          !IsPostCompletionReady(job, &post_fence_observed_signaled,
                                &post_fence_observation_error)) {
         if (post_fence_observation_error &&
             job.logical_index < kLogicalOutputCapacity &&
@@ -16448,7 +16504,7 @@ struct ZeroFGIndependentPresenter::Impl {
             logical, 0, PostCompletionEvidence::kUnprovenFallback);
         return true;
       }
-      if (job.completion_fence_fd < 0) {
+      if (!PostCompletionObservable(job)) {
         RecordPostCompletionReady(
             logical, 0, PostCompletionEvidence::kUnprovenFallback);
         return true;
@@ -16466,9 +16522,8 @@ struct ZeroFGIndependentPresenter::Impl {
       }
       bool post_fence_observed_signaled = false;
       bool post_fence_observation_error = false;
-      if (!IsReleaseFenceReady(job.completion_fence_fd,
-                               &post_fence_observed_signaled,
-                               &post_fence_observation_error)) {
+      if (!IsPostCompletionReady(job, &post_fence_observed_signaled,
+                                 &post_fence_observation_error)) {
         if (post_fence_observation_error) {
           RecordPostCompletionReady(
               logical, 0, PostCompletionEvidence::kObservationError);
@@ -18368,6 +18423,20 @@ struct ZeroFGIndependentPresenter::Impl {
     // presenter takes the highest nice the process may set, falling back
     // until one is accepted, so a timed wake is not lost to the Source's
     // threads.
+#if XE_PLATFORM_APPLE
+    // Darwin has no per-thread nice: the presenter asks for the
+    // user-interactive QoS class instead.
+    const int set_result =
+        elevated_presenter_priority
+            ? pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
+            : 0;
+    presenter_priority_effective.store(0, std::memory_order_relaxed);
+    presenter_priority_set_succeeded.store(set_result == 0,
+                                           std::memory_order_relaxed);
+    XELOGI("ZeroFGC0: presenter priority qos=user_interactive requested={} "
+           "set_ok={}",
+           elevated_presenter_priority, set_result == 0);
+#else
     static constexpr int kElevatedNiceLadder[] = {-20, -19, -16, -12,
                                                   -8,  -4,  -2};
     int requested_nice = 0;
@@ -18396,6 +18465,7 @@ struct ZeroFGIndependentPresenter::Impl {
         "set_ok={} query_errno={} (SCHED_FIFO is never requested)",
         requested_nice, effective_nice,
         !elevated_presenter_priority || set_result == 0, priority_errno);
+#endif
   }
 
   static uint64_t CpuClockNs(clockid_t clock) {
@@ -20548,7 +20618,7 @@ ZeroFGIndependentPresenter::Create(
     PostProcessReleaseCallback post_process_release_callback,
     PostProcessShutdownCallback post_process_shutdown_callback,
     PresenterDeviceDrainCallback presenter_device_drain_callback) {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   auto impl = std::make_unique<Impl>(
       vulkan_device, elevated_presenter_priority, synthetic_cost_seed_ns,
       std::move(ingress_source_acquire_callback),
@@ -20576,7 +20646,7 @@ bool ZeroFGIndependentPresenter::Connect(void* native_window,
                                            VkFormat final_output_format,
                                            VkSurfaceKHR main_surface,
                                            uint32_t latency_mode) {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   return impl_ && impl_->Connect(native_window, extent, final_output_format,
                                  main_surface, latency_mode);
 #else
@@ -20585,7 +20655,7 @@ bool ZeroFGIndependentPresenter::Connect(void* native_window,
 }
 
 bool ZeroFGIndependentPresenter::main_surface_handoff_pending() const {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   return impl_ && impl_->MainSurfaceHandoffPending();
 #else
   return false;
@@ -20593,7 +20663,7 @@ bool ZeroFGIndependentPresenter::main_surface_handoff_pending() const {
 }
 
 void ZeroFGIndependentPresenter::MainSurfaceReleasedByA() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   if (impl_) {
     impl_->MainSurfaceReleasedByA();
   }
@@ -20601,7 +20671,7 @@ void ZeroFGIndependentPresenter::MainSurfaceReleasedByA() {
 }
 
 bool ZeroFGIndependentPresenter::MainSurfaceAllowsProducerA() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   if (!impl_ || impl_->main_surface_producer.state() !=
                     ZeroFGMainSurfaceProducer::State::kB) {
     return true;
@@ -20615,7 +20685,7 @@ bool ZeroFGIndependentPresenter::MainSurfaceAllowsProducerA() {
 }
 
 void ZeroFGIndependentPresenter::NoteMainSurfaceProducedByA() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   if (impl_) {
     impl_->NoteMainSurfaceProducedByA();
   }
@@ -20623,7 +20693,7 @@ void ZeroFGIndependentPresenter::NoteMainSurfaceProducedByA() {
 }
 
 bool ZeroFGIndependentPresenter::main_surface_reconnect_requested() const {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   return impl_ && impl_->main_surface_reconnect_requested.load(
                       std::memory_order_acquire);
 #else
@@ -20633,7 +20703,7 @@ bool ZeroFGIndependentPresenter::main_surface_reconnect_requested() const {
 
 void ZeroFGIndependentPresenter::SetMainSurfaceUIRequest(
     std::function<void()> request) {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   if (impl_) {
     std::lock_guard<std::mutex> lock(impl_->main_surface_ui_request_mutex);
     impl_->main_surface_ui_request = std::move(request);
@@ -20642,7 +20712,7 @@ void ZeroFGIndependentPresenter::SetMainSurfaceUIRequest(
 }
 
 void ZeroFGIndependentPresenter::BeginSurfaceDisconnect() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   if (impl_) {
     impl_->BeginSurfaceDisconnect();
   }
@@ -20650,7 +20720,7 @@ void ZeroFGIndependentPresenter::BeginSurfaceDisconnect() {
 }
 
 void ZeroFGIndependentPresenter::DestroySurfaceResourcesAfterSourceIdle() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   if (impl_) {
     impl_->DestroySurfaceResourcesAfterSourceIdle();
   }
@@ -20658,7 +20728,7 @@ void ZeroFGIndependentPresenter::DestroySurfaceResourcesAfterSourceIdle() {
 }
 
 bool ZeroFGIndependentPresenter::accepting() const {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   return impl_ && impl_->accepting.load(std::memory_order_acquire);
 #else
   return false;
@@ -20666,7 +20736,7 @@ bool ZeroFGIndependentPresenter::accepting() const {
 }
 
 bool ZeroFGIndependentPresenter::TryActivateFromNativeSourceCadence() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   return impl_ && impl_->TryActivateFromNativeSourceCadence();
 #else
   return false;
@@ -20674,7 +20744,7 @@ bool ZeroFGIndependentPresenter::TryActivateFromNativeSourceCadence() {
 }
 
 bool ZeroFGIndependentPresenter::owns_final_output() const {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   return impl_ &&
          impl_->final_output_authority.load(std::memory_order_acquire);
 #else
@@ -20683,7 +20753,7 @@ bool ZeroFGIndependentPresenter::owns_final_output() const {
 }
 
 void ZeroFGIndependentPresenter::PublicationCommitted() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   if (impl_) {
     impl_->PublicationCommitted();
   }
@@ -20691,7 +20761,7 @@ void ZeroFGIndependentPresenter::PublicationCommitted() {
 }
 
 void ZeroFGIndependentPresenter::ClaimPublicationAuthority() {
-#if XE_PLATFORM_ANDROID
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_APPLE
   if (impl_) {
     impl_->ClaimPublicationAuthority();
   }

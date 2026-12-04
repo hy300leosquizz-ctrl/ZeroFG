@@ -364,6 +364,9 @@ class ZeroFGMainSurfaceEgress {
     // -1: already signaled (or none); -2: the copy's end is unobservable and
     // only a teardown queue idle retires it.
     int copy_done_fd = -1;
+    // Apple: copy_done_semaphore is a timeline and this is the point the
+    // copy in flight signals.
+    uint64_t copy_done_value = 0;
     bool in_flight = false;
     bool presented = false;
     bool acquire_dirty = false;

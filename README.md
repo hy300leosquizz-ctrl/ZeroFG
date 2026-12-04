@@ -1,6 +1,7 @@
 # ZeroFG
 
 > Frame generation for mobile GPUs, built on Vulkan. **Version 1.2.2.**
+> **Now on Android and iOS.**
 
 ZeroFG multiplies a game's frame rate by the factor you choose (x2, x3 or x4)
 by creating synthetic frames between the real ones. A game at 30 fps can show
@@ -14,6 +15,39 @@ This repository has:
   generated ones and presents them without slowing the game;
 - **the integration notes** ([INTEGRATION.md](INTEGRATION.md)): how to bring
   ZeroFG into your own host.
+
+## New: ZeroFG on iOS 🍎
+
+*An update to the 1.2.2 flavour, no new version: same engine, same presenter,
+now on the iPhone.*
+
+Courtesy of the brilliant work of **[J1coding](https://github.com/J1coding)**,
+ZeroFG now runs on iOS. He brought it to the iPhone in ARMSX3's iOS port
+([ARMSX2/ARMSX3#383](https://github.com/ARMSX2/ARMSX3/pull/383)), and he did it
+so fast that we did not think it could be done that soon. Our presenter and host
+kit were written for Android from top to bottom: frames handed between devices
+as AHardwareBuffers, waits on sync files, present times on Android's clock.
+MoltenVK has none of that. Instead of writing a small presenter of his own, he
+ported **ours, whole**, so ZeroFG's pacing and latency work runs on iOS
+unchanged:
+
+- frames cross to the presenter's device as **Metal textures**, and every wait
+  is a timeline on a **Metal shared event**;
+- he found and fixed two problems that freeze the screen and that nobody
+  documents: Core Animation's clock stops while the phone sleeps (so every
+  present target drifted into the future), and Core Animation silently shows
+  **no frame** whose target is about 35 ms or more ahead;
+- he made the presenter survive the app going to the background, where Metal
+  drops any device that is sent work, and come back within two seconds.
+
+On an iPhone 17 Pro Max at 120 Hz, Demon's Souls runs at 30 real frames plus 26
+to 30 generated ones per second. And he kept it all behind the Apple switch,
+checking all 1,432 of ARMSX3's Android translation units to prove Android did
+not move.
+
+Thank you, J1coding. The Apple path now lives in this repository, credited to
+him, for any iOS host to use: see
+[`host/portable`](host/portable/README.md#apple-ios).
 
 ## How it works
 

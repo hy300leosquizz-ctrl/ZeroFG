@@ -378,6 +378,10 @@ ZeroFG is developed through human–AI collaboration.
 - **Zeromeia** — the project name for an AI development collaborator powered by ChatGPT by OpenAI: architecture, runtime and log analysis, experiment design, code review, documentation and release preparation.
 - **Zé Raio** — the project name for an AI development collaborator powered by Claude by Anthropic: implementation, the measurement laboratory, log analysis, documentation and release preparation.
 
+### Contributors
+
+- **J1coding** ([`J1coding`](https://github.com/J1coding)) — the iOS adaptation. He brought ZeroFG to the iPhone in ARMSX3's iOS port ([ARMSX2/ARMSX3#383](https://github.com/ARMSX2/ARMSX3/pull/383)) and wrote the host kit's Apple path (MoltenVK): frames handed over as Metal textures, timelines on Metal shared events in place of sync files, device B on a queue family of its own, present targets on Core Animation's clock and capped under its hidden ~35 ms lead limit, and the presenter holding its work while the app is in the background. See [`host/portable`](host/portable/README.md#apple-ios).
+
 AI-generated analysis, designs, code and documentation are engineering inputs. Final decisions, device testing, validation and publication stay with the human maintainer. The names Zeromeia and Zé Raio describe the project's use of ChatGPT and Claude and do not imply sponsorship or endorsement by OpenAI or Anthropic.
 
 ## License

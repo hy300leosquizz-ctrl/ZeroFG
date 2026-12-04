@@ -19,7 +19,8 @@ Android host: the presenter behind a small host interface.
 
 `src/` implements the wrappers, the log sink, the cvar definitions and the handoff as its own
 translation unit. `CMakeLists.txt` stages the presenter's headers under the `xenia/ui/vulkan/` path
-it includes them by and builds the static library `zerofg::host`. It is Android only.
+it includes them by and builds the static library `zerofg::host`. It builds for Android and, behind
+`XE_PLATFORM_APPLE`, for Apple ([below](#apple-ios)).
 
 ## Using it
 
@@ -123,6 +124,33 @@ God of War II).
   its 60 fps mode: ~290 passes and ~200 texture copies a frame, against ~30 and ~10 in God of
   War II) slows to 74-78 % with ZeroFG on, while its 30 fps mode and other games run clean. Not
   explained yet.
+
+## Apple (iOS)
+
+Contributed by **J1coding**, who brought ZeroFG to the iPhone in ARMSX3's iOS port
+([ARMSX2/ARMSX3#383](https://github.com/ARMSX2/ARMSX3/pull/383), 2026-12-04). MoltenVK has neither
+AHardwareBuffers nor sync files, so behind `XE_PLATFORM_APPLE` the kit:
+
+- hands each frame from the renderer's device to device B as a Metal texture
+  (`VK_EXT_metal_objects`), and makes every wait a timeline on a Metal shared event;
+- puts device B on a queue family the renderer does not use, because MoltenVK gives every device
+  the same Metal queue for the same family, and B's waits would sit in front of the renderer's work;
+- makes both semaphores of a frame slot timelines (on MoltenVK a release signaled without its value
+  never frees the slot);
+- converts each present target to Core Animation's clock (`mach_absolute_time`, which stops while
+  the phone sleeps; `steady_clock` does not) and the reported timings back, and caps each target
+  at 30 ms past the present call: Core Animation silently shows no frame whose target stays about
+  35 ms or more ahead (`kPresentLeadMaxNs` in the egress);
+- runs the egress thread at the user-interactive QoS class.
+
+The host must also hold the kit's submits and presents while the app is not active (Metal loses a
+device that is sent work then); ARMSX3 wraps them through the instance proc address it hands the
+kit, and the presenter reconnects on the next frame.
+
+**Status:** runtime validated in ARMSX3 on an iPhone 17 Pro Max (iOS 27.0.1, Demon's Souls, x2 at
+120 Hz: 30 real and 26-30 generated frames per second shown; trips to the home screen recover in
+under 2 s), and on a macOS test build (GTA IV, 150 s, no stall). Not yet tried: a 60 Hz iPhone, an
+iPad, an older chip (A14 to A17), a long hot session. Android builds are unchanged by it.
 
 ## License
 

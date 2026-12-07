@@ -432,6 +432,9 @@ using it under Apache-2.0 exactly as before.
 Unless you state otherwise, a contribution you submit for inclusion in ZeroFG
 is dual-licensed the same way, with no additional terms or conditions.
 
+Bringing ZeroFG into your project? [`ATTRIBUTION.md`](ATTRIBUTION.md) has a
+ready-to-paste notice and says what each license asks of you.
+
 Three files keep Xenia's BSD 3-Clause license, which goes with either option
 ([`LICENSE-Xenia`](host/xendroid/LICENSE-Xenia)): in `host/xendroid/`,
 `vulkan_presenter_zerofg_device_context.inc` (adapted from Xenia's presenter)

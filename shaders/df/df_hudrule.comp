@@ -1,55 +1,67 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 // df HUD rule (ZFG_DF_HUD_RULE, 2026-12-08): a fixed logistic rule over cheap per-cell signals. Found with the HUD net as an instrument
-// (D:/dev/zerofg-depth testbed/tools/cnn_hud/rule_fit.py, night1 rule_rand: fitted only on the random raycaster suites, it beat the rule
-// fitted on game clips on all six held-out game clips).
-// The rule comes FIRST (the owner, 2026-12-08: the HUD hold must come before the motion, to keep it out of it): the cells are computed from
-// the Reals before the pyramid's search (ZFG_RULE_CELLS, on the flow's grid, once per pair), the patch search and the camera's vote leave out
-// what the rule will hold (df_patch_q.comp, df_cam.comp), and after the cleanup the picture takes the Reals' mean there (the apply form).
-// Contract as the lab's: S = X + g * up(w4) * (I - X), X the picture, I the plain mean of the Reals, g = exp(-||A - B||inf / tau) per pixel,
-// w4 = sigmoid(bias + weights . features) per 4 x 4 cell, up() bilinear (half-pixel centres, edge clamped).
+// (D:/dev/zerofg-depth testbed/tools/cnn_hud/rule_fit.py, night1: fitted only on the random raycaster suites, it beat the rule fitted on
+// game clips on all six held-out game clips).
+// The rule comes FIRST (the owner, 2026-12-08: the HUD hold before the motion): this pass computes the cells from the flow's Reals at the
+// start of the flow part, once per pair; with ZFG_DF_HUD_EXCLUDE the patch search and the camera's vote leave out what it will hold
+// (df_common.glsl hud_hold), and the blend happens where the final pass and the cleanup store the picture (df_common.glsl hud_rule_blend):
+// S = X + g * up(w4) * (I - X), X the picture, I the plain mean of the Reals, g = exp(-||A - B||inf / tau) per pixel,
+// w4 = sigmoid(bias + weights . features) per 4 x 4 cell, up() bilinear (half-pixel centres, edge clamped). On the S20 a separate apply
+// pass cost 1.0 - 1.7 ms (fixed cost per pass and barrier on the Adreno), fused it costs the fetches only.
 // Features per cell (rule_fit.py --no-e, in this order):
 //   d    log(max ||A - B||inf + 1e-3) / 7 + 1        gx, gy  4 x max |horizontal| / |vertical| luma step of A
 //   e    0 here (before the estimator there is no picture; the weights are fitted without it)
 //   run  pairs in a row the cell agreed (max d < 0.02), capped at 8, / 8
 //   sat  2 x mean (max - min channel of A)            run*low-d  run / 8 where max d < 0.005
-// The cells form: pc.a = (W, H, cells across, cells down) of the flow's Reals; the runs advance on every dispatch (once per pair).
-// The apply form: pc.a = (picture W, H, cells across, down), pc.c.x = the picture's size over the flow's.
+// pc.a = (W, H, cells across, cells down) of the flow's Reals, dispatched over the pixels; the runs advance on every dispatch.
+// The cells buffer: [0, n) the runs, [n, 2 n) w4 as float bits.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D realA;
 layout(binding = 1) uniform sampler2D realB;
-#ifndef ZFG_RULE_CELLS
-layout(binding = 2, rgb10_a2) uniform image2D picture;
-#endif
-layout(std430, binding = 3) buffer Cells { uint cell[]; };   // [0, n): the runs; [n, 2 n): w4 as float bits
+layout(std430, binding = 2) buffer Cells { uint cell[]; };
 layout(push_constant) uniform Push {
   ivec4 a, b, c;
   vec4 p;
 } pc;
 
 const vec3 kY = vec3(0.299, 0.587, 0.114);
-const float kTau = 0.06;
+const float kFloor = 0.15;
 #include "df_hudrule_weights.glsl"   // kBias, kW[7]
 
 float max3(vec3 v) { return max(v.x, max(v.y, v.z)); }
 float min3(vec3 v) { return min(v.x, min(v.y, v.z)); }
 
-#ifdef ZFG_RULE_CELLS
+// One invocation per pixel, a workgroup of 8 x 8 = 2 x 2 cells (the S20: one per cell with 64 serial fetches cost 3.6 ms at 1280 x 640;
+// the Adreno is latency bound): each pixel its own signals, then the cell's first pixel reduces its 16 from shared memory.
+shared vec4 sig[64];   // max |A - B|, |horizontal step|, |vertical step|, max - min channel of A (-1: outside the picture)
 void main() {
-  const ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+  const ivec2 q = ivec2(gl_GlobalInvocationID.xy), l = ivec2(gl_LocalInvocationID.xy);
   const int W = pc.a.x, H = pc.a.y, CW = pc.a.z, CH = pc.a.w;
+  const uint t = gl_LocalInvocationIndex;
+  vec4 v = vec4(-1.0);
+  if (q.x < W && q.y < H) {
+    const vec3 A = texelFetch(realA, q, 0).rgb, B = texelFetch(realB, q, 0).rgb;
+    const float la = dot(A, kY);
+    v.x = max3(abs(A - B));
+    v.y = q.x + 1 < W ? abs(dot(texelFetch(realA, q + ivec2(1, 0), 0).rgb, kY) - la) : 0.0;
+    v.z = q.y + 1 < H ? abs(dot(texelFetch(realA, q + ivec2(0, 1), 0).rgb, kY) - la) : 0.0;
+    v.w = max3(A) - min3(A);
+  }
+  sig[t] = v;
+  barrier();
+  if ((l.x & 3) != 0 || (l.y & 3) != 0) return;
+  const ivec2 c = q >> 2;
   if (c.x >= CW || c.y >= CH) return;
   float dmax = 0.0, gx = 0.0, gy = 0.0, sat = 0.0, n = 0.0;
   for (int y = 0; y < 4; ++y) {
     for (int x = 0; x < 4; ++x) {
-      const ivec2 q = 4 * c + ivec2(x, y);
-      if (q.x >= W || q.y >= H) continue;
-      const vec3 A = texelFetch(realA, q, 0).rgb, B = texelFetch(realB, q, 0).rgb;
-      dmax = max(dmax, max3(abs(A - B)));
-      const float la = dot(A, kY);
-      if (q.x + 1 < W) gx = max(gx, abs(dot(texelFetch(realA, q + ivec2(1, 0), 0).rgb, kY) - la));
-      if (q.y + 1 < H) gy = max(gy, abs(dot(texelFetch(realA, q + ivec2(0, 1), 0).rgb, kY) - la));
-      sat += max3(A) - min3(A);
+      const vec4 s = sig[(l.y + y) * 8 + l.x + x];
+      if (s.w < 0.0) continue;
+      dmax = max(dmax, s.x);
+      gx = max(gx, s.y);
+      gy = max(gy, s.z);
+      sat += s.w;
       n += 1.0;
     }
   }
@@ -60,26 +72,7 @@ void main() {
   const float f[7] = float[](log(dmax + 1e-3) / 7.0 + 1.0, 4.0 * gx, 4.0 * gy, 0.0, r, 2.0 * sat / n, dmax < 0.005 ? r : 0.0);
   float z = kBias;
   for (int k = 0; k < 7; ++k) z += kW[k] * f[k];
-  cell[cells_n + i] = floatBitsToUint(1.0 / (1.0 + exp(-z)));
+  // A weight under kFloor blends next to nothing (6 % toward the mean at the bias alone) but made every pixel fetch both Reals at the store.
+  const float w4 = 1.0 / (1.0 + exp(-z));
+  cell[cells_n + i] = floatBitsToUint(w4 < kFloor ? 0.0 : w4);
 }
-#else
-float w4(int x, int y) { return uintBitsToFloat(cell[uint(pc.a.z * pc.a.w) + uint(y * pc.a.z + x)]); }
-
-void main() {
-  const ivec2 q = ivec2(gl_GlobalInvocationID.xy);
-  const int W = pc.a.x, H = pc.a.y, CW = pc.a.z, CH = pc.a.w;
-  if (q.x >= W || q.y >= H) return;
-  // The bilinear upsampling of the cells (PyTorch's, align_corners = false), through the picture's scale: (q + 0.5) / (4 s) - 0.5, clamped at 0.
-  const vec2 s = max((vec2(q) + 0.5) * (0.25 / float(max(pc.c.x, 1))) - 0.5, vec2(0.0));
-  const ivec2 i0 = min(ivec2(floor(s)), ivec2(CW - 1, CH - 1));
-  const ivec2 i1 = min(i0 + 1, ivec2(CW - 1, CH - 1));
-  const vec2 l = s - vec2(i0);
-  const float w = mix(mix(w4(i0.x, i0.y), w4(i1.x, i0.y), l.x), mix(w4(i0.x, i1.y), w4(i1.x, i1.y), l.x), l.y);
-  if (w < 1.0 / 1024.0) return;
-  const vec3 A = texelFetch(realA, q, 0).rgb, B = texelFetch(realB, q, 0).rgb;
-  const float g = exp(-max3(abs(A - B)) / kTau) * w;
-  if (g < 1.0 / 1024.0) return;
-  const vec4 X = imageLoad(picture, q);
-  imageStore(picture, q, vec4(X.rgb + g * (0.5 * (A + B) - X.rgb), X.a));
-}
-#endif

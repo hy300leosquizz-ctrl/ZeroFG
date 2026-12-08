@@ -21,6 +21,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#ifdef ZFG_DF_PROFILE
+#include <cstdio>
+#endif
 #include <memory>
 #include <vector>
 
@@ -375,6 +378,9 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
       BindStorageImage(Stage::kCrop, Copy(Stage::kCrop, 1), 1, tight_[1].view());
     }
 
+#ifdef ZFG_DF_PROFILE
+    ProfBegin(command_buffer);
+#endif
     // What the earlier submissions of this queue wrote is visible to this record, and this record's writes do not overtake their reads.
     MemoryBarrier(command_buffer, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                   VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -824,6 +830,9 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
     dispatch_.cmd_bind_descriptor_sets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.layout, 0, 1, &pass.sets[set + pass.stride * slot_], 0, nullptr);
     if (push_bytes) dispatch_.cmd_push_constants(cmd, pass.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push);
     dispatch_.cmd_dispatch(cmd, std::max(1u, gx), std::max(1u, gy), gz);
+#ifdef ZFG_DF_PROFILE
+    ProfMark(cmd, uint8_t(stage));
+#endif
   }
 
   void RecordCrop(VkCommandBuffer cmd, const ActiveRect& rect) {
@@ -1045,6 +1054,9 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
       dispatch_.cmd_bind_descriptor_sets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.layout, 0, 1, &pass.sets[pass.stride * slot_], 0, nullptr);
       dispatch_.cmd_push_constants(cmd, pass.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(clean), &clean);
       cmd_dispatch_indirect_(cmd, clean_.buffer(), 0);
+#ifdef ZFG_DF_PROFILE
+      ProfMark(cmd, uint8_t(Stage::kClean));
+#endif
     }
     if (write_direct) {
       ImageBarrier(cmd, output.image, VK_IMAGE_LAYOUT_GENERAL, output.layout, kCompute, VK_ACCESS_2_SHADER_WRITE_BIT,
@@ -1082,6 +1094,9 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
   }
 
   void DestroyWorking() {
+#ifdef ZFG_DF_PROFILE
+    ProfEnd();
+#endif
     initialized_ = false;
     InvalidatePyramidCache();
     if (vulkan_.device == VK_NULL_HANDLE || dispatch_.get_device_proc_addr == nullptr) return;
@@ -1160,6 +1175,92 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
   PFN_vkCmdDispatchIndirect cmd_dispatch_indirect_ = nullptr;
   VkSampler sampler_ = VK_NULL_HANDLE;
   uint32_t frame_contexts_ = 1, slot_ = 0;
+#ifdef ZFG_DF_PROFILE
+  // Diagnosis only (2026-12-08, why one Turnip runs this engine 60 % slower than another): a GPU timestamp after every dispatch; each
+  // dispatch is charged the time since the timestamp before it (its barrier and any fill included). Read back when its frame context
+  // comes round again; the per-stage means per record are printed to stderr when the context is destroyed.
+  static constexpr uint32_t kProfMax = 160, kProfSlots = 8;
+  VkQueryPool prof_pool_ = VK_NULL_HANDLE;
+  PFN_vkCreateQueryPool prof_create_ = nullptr;
+  PFN_vkDestroyQueryPool prof_destroy_ = nullptr;
+  PFN_vkCmdResetQueryPool prof_reset_ = nullptr;
+  PFN_vkGetQueryPoolResults prof_get_ = nullptr;
+  double prof_period_ = 1.0;
+  std::array<uint32_t, kProfSlots> prof_n_{};
+  std::array<std::array<uint8_t, kProfMax>, kProfSlots> prof_stage_{};
+  std::array<double, size_t(Stage::kCount)> prof_sum_{};
+  std::array<uint32_t, size_t(Stage::kCount)> prof_cnt_{};
+  double prof_total_ = 0.0;
+  uint32_t prof_records_ = 0;
+  void ProfCollect(uint32_t s) {
+    if (prof_n_[s] < 2) return;
+    uint64_t ts[kProfMax];
+    if (prof_get_(vulkan_.device, prof_pool_, s * kProfMax, prof_n_[s], sizeof(ts), ts, sizeof(uint64_t),
+                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS) return;
+    for (uint32_t i = 1; i < prof_n_[s]; ++i) {
+      const uint8_t st = prof_stage_[s][i];
+      if (st >= uint8_t(Stage::kCount)) continue;
+      prof_sum_[st] += double(ts[i] - ts[i - 1]) * prof_period_ * 1e-6;
+      ++prof_cnt_[st];
+    }
+    prof_total_ += double(ts[prof_n_[s] - 1] - ts[0]) * prof_period_ * 1e-6;
+    ++prof_records_;
+    prof_n_[s] = 0;
+  }
+  void ProfBegin(VkCommandBuffer cmd) {
+    if (prof_pool_ == VK_NULL_HANDLE) {
+      prof_create_ = reinterpret_cast<PFN_vkCreateQueryPool>(dispatch_.get_device_proc_addr(vulkan_.device, "vkCreateQueryPool"));
+      prof_destroy_ = reinterpret_cast<PFN_vkDestroyQueryPool>(dispatch_.get_device_proc_addr(vulkan_.device, "vkDestroyQueryPool"));
+      prof_reset_ = reinterpret_cast<PFN_vkCmdResetQueryPool>(dispatch_.get_device_proc_addr(vulkan_.device, "vkCmdResetQueryPool"));
+      prof_get_ = reinterpret_cast<PFN_vkGetQueryPoolResults>(dispatch_.get_device_proc_addr(vulkan_.device, "vkGetQueryPoolResults"));
+      VkPhysicalDeviceProperties props{};
+      dispatch_.get_physical_device_properties(vulkan_.physical_device, &props);
+      prof_period_ = props.limits.timestampPeriod;
+      VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+      qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+      qi.queryCount = kProfMax * kProfSlots;
+      if (!prof_create_ || !prof_reset_ || !prof_get_ || prof_create_(vulkan_.device, &qi, vulkan_.allocator, &prof_pool_) != VK_SUCCESS) return;
+    }
+    const uint32_t s = slot_ % kProfSlots;
+    ProfCollect(s);
+    prof_reset_(cmd, prof_pool_, s * kProfMax, kProfMax);
+    prof_n_[s] = 0;
+    ProfMark(cmd, 255);
+  }
+  void ProfMark(VkCommandBuffer cmd, uint8_t stage) {
+    if (prof_pool_ == VK_NULL_HANDLE) return;
+    const uint32_t s = slot_ % kProfSlots;
+    if (prof_n_[s] >= kProfMax) return;
+    prof_stage_[s][prof_n_[s]] = stage;
+    dispatch_.cmd_write_timestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, prof_pool_, s * kProfMax + prof_n_[s]++);
+  }
+  void ProfEnd() {
+    if (prof_pool_ == VK_NULL_HANDLE) return;
+    static const char* const kNames[] = {"crop", "down", "downB", "up", "patch", "patch1", "dense", "dense1", "final", "clean",
+                                         "clist", "cut", "cam", "halo"};
+    static_assert(sizeof(kNames) / sizeof(kNames[0]) == size_t(Stage::kCount));
+    if (auto props2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+            vulkan_.get_instance_proc_addr(vulkan_.instance, "vkGetPhysicalDeviceProperties2"))) {
+      VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+      VkPhysicalDeviceSubgroupSizeControlProperties ssc{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES, &drv};
+      VkPhysicalDeviceSubgroupProperties sg{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, &ssc};
+      VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &sg};
+      props2(vulkan_.physical_device, &p2);
+      std::fprintf(stderr, "df_profile device %s | %s %s | subgroup %u ops 0x%x | size control min %u max %u stages 0x%x | quad %d sg %d | timestamp period %.4f ns\n",
+                   p2.properties.deviceName, drv.driverName, drv.driverInfo, sg.subgroupSize, sg.supportedOperations,
+                   ssc.minSubgroupSize, ssc.maxSubgroupSize, ssc.requiredSubgroupSizeStages, int(use_quad_), int(use_subgroup_), prof_period_);
+    }
+    if (prof_records_ > 0) {
+      std::fprintf(stderr, "df_profile records %u total %.3f ms\n", prof_records_, prof_total_ / prof_records_);
+      for (size_t k = 0; k < size_t(Stage::kCount); ++k)
+        if (prof_cnt_[k] > 0)
+          std::fprintf(stderr, "df_profile %-7s %.3f ms per record (%.1f dispatches)\n", kNames[k], prof_sum_[k] / prof_records_,
+                       double(prof_cnt_[k]) / prof_records_);
+    }
+    if (prof_destroy_) prof_destroy_(vulkan_.device, prof_pool_, vulkan_.allocator);
+    prof_pool_ = VK_NULL_HANDLE;
+  }
+#endif
 };
 
 }  // namespace

@@ -97,7 +97,7 @@ void main() {
     }
   }
 #ifdef ZFG_DF_IMAGE_OUT
-  imageStore(out_image, p, vec4(clamp(c, 0.0, 1.0), 1.0));
+  imageStore(out_image, p, vec4(hud_rule_blend(p.x, p.y, clamp(c, 0.0, 1.0), pc.c.x), 1.0));   // the HUD rule's blend (pc.c.x)
 #else
   uvec3 q = uvec3(clamp(c, 0.0, 1.0) * 1023.0 + 0.5);
   out_words[p.y * W + p.x] = q.r | (q.g << 10) | (q.b << 20) | (3u << 30);

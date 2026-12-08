@@ -224,7 +224,8 @@ void main() {
     // Bit 11: without a doubt within reach this is already the output; the cleanup runs only on the tiles with one.
     if ((DF_OPTS & 2048) != 0) {
 #ifdef ZFG_DF_IMAGE_OUT
-      imageStore(out_image, ivec2(x, y), vec4(vec3(q) / 1023.0, 1.0));
+      // The HUD rule's blend (pc.c.w, df_common.glsl): on the output only; the cleanup reads the compact words as before and blends at its own store.
+      imageStore(out_image, ivec2(x, y), vec4(hud_rule_blend(x, y, vec3(q) / 1023.0, pc.c.w), 1.0));
 #else
       out_words[i] = q.r | (q.g << 10) | (q.b << 20) | (3u << 30);
 #endif

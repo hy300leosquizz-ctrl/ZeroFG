@@ -31,7 +31,6 @@
 #include "df_clean_t.h"
 #include "df_clist.h"
 #include "df_halo.h"
-#include "df_hudrule.h"
 #include "df_hudrule_cells.h"
 #include "df_cam.h"
 #include "df_cut.h"
@@ -86,6 +85,11 @@ constexpr bool kHudExclude = ZFG_DF_HUD_EXCLUDE != 0;
 #define ZFG_DF_HUD_ZERO 1
 #endif
 constexpr bool kHudZero = ZFG_DF_HUD_ZERO != 0;
+// Cost diagnosis only: ZFG_DF_HUD_APPLY=0 computes the cells but does not blend.
+#ifndef ZFG_DF_HUD_APPLY
+#define ZFG_DF_HUD_APPLY 1
+#endif
+constexpr bool kHudApply = ZFG_DF_HUD_APPLY != 0;
 // RC5 as a product. A character the camera follows stands still on a running world: the search also starts from standing still and from last pair's answer, on the finest level and three above it, when
 // that costs at most this share of the level's flow. The flow is solved on the first level no wider than kFlowMaxWidth, and the loop's limit is for 640 wide and follows the picture.
 constexpr int kStartLevels = 3;
@@ -120,7 +124,7 @@ struct Pass {
   uint32_t stride = 0;  // the passes that bind the Reals or the output: this many sets per frame context, one copy for each
 };
 
-enum class Stage : uint32_t { kCrop, kDown, kDownB, kUp, kPatch, kPatch1, kDense, kDense1, kFinal, kClean, kCList, kCut, kCam, kHalo, kRule, kRuleCells, kCount };
+enum class Stage : uint32_t { kCrop, kDown, kDownB, kUp, kPatch, kPatch1, kDense, kDense1, kFinal, kClean, kCList, kCut, kCam, kHalo, kRuleCells, kCount };
 
 // The push block of every df pass (shaders/df/df_common.glsl).
 struct Push {
@@ -343,11 +347,6 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
     if (output_or_null) {
       BindStorageImage(Stage::kClean, Copy(Stage::kClean, 0), 20, write_direct ? output_or_null->view : fallback_output_.view());
       BindStorageImage(Stage::kFinal, Copy(Stage::kFinal, 0), 20, write_direct ? output_or_null->view : fallback_output_.view());
-      if (HudRule()) {
-        BindSampled(Stage::kRule, Copy(Stage::kRule, 0), 0, picture_a ? picture_a->view : view_a, picture_a ? picture_a->layout : layout_a);
-        BindSampled(Stage::kRule, Copy(Stage::kRule, 0), 1, picture_b ? picture_b->view : view_b, picture_b ? picture_b->layout : layout_b);
-        BindStorageImage(Stage::kRule, Copy(Stage::kRule, 0), 2, write_direct ? output_or_null->view : fallback_output_.view());
-      }
     }
     // The HUD rule's cells read the flow's Reals (their binding 2 is never read in that form).
     if (HudRule() && !repeat) {
@@ -392,6 +391,11 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
   // The rule's cells lie on the flow's Reals (the search reads them); the apply maps the picture onto them.
   uint32_t RuleCellsW() const { return Groups(width_, 4); }
   uint32_t RuleCellsH() const { return Groups(height_, 4); }
+  // The blend's word for the final pass (pc.c.w) and the cleanup (pc.c.x), df_common.glsl hud_rule_blend: cells across | down << 12 |
+  // the picture's scale over the flow's << 24; 0 = no blend.
+  int32_t HudBlendWord() const {
+    return HudRule() && kHudApply ? int32_t(RuleCellsW() | (RuleCellsH() << 12) | ((PictureW() / width_) << 24)) : 0;
+  }
   // The patch search's, the camera's and the finest densification's word for the rule's cells (df_patch_q.comp): 0 = no exclusion. The quad search only.
   int32_t HudExcludeWord() const { return HudRule() && kHudExclude && use_quad_ ? int32_t(RuleCellsW() | (RuleCellsH() << 16)) : 0; }
   void InvalidatePyramidCache() {
@@ -654,11 +658,9 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
         MakePass(&passes_[uint32_t(Stage::kCut)], zerofg_df_cut_spv, sizeof(zerofg_df_cut_spv), DfBindings(false, true), 64, sets) &&
         MakePass(&passes_[uint32_t(Stage::kCam)], zerofg_df_cam_spv, sizeof(zerofg_df_cam_spv), DfBindings(false, true), 64, sets) &&
         MakePass(&passes_[uint32_t(Stage::kHalo)], zerofg_df_halo_spv, sizeof(zerofg_df_halo_spv), DfBindings(false, true), 64, frame_contexts_) &&
-        (!HudRule() || MakePass(&passes_[uint32_t(Stage::kRule)], zerofg_df_hudrule_spv, sizeof(zerofg_df_hudrule_spv),
-                                {kSampler, kSampler, kImage, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, 64, frame_contexts_)) &&
         (!HudRule() || MakePass(&passes_[uint32_t(Stage::kRuleCells)], zerofg_df_hudrule_cells_spv, sizeof(zerofg_df_hudrule_cells_spv),
-                                {kSampler, kSampler, kImage, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, 64, frame_contexts_));
-    P(Stage::kRule).stride = P(Stage::kRuleCells).stride = 1;
+                                {kSampler, kSampler, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, 64, frame_contexts_));
+    P(Stage::kRuleCells).stride = 1;
     P(Stage::kCrop).stride = 2;
     P(Stage::kDown).stride = sets;
     if (retain_pyramid_) P(Stage::kDownB).stride = sets;
@@ -744,8 +746,11 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
     // RZ+ HUD hold: each pixel's run of pairs (shaders/df/df_final.comp, acc[]); the dummy elsewhere.
     if (product_)
       for (uint32_t set = 0; set < uint32_t(P(Stage::kFinal).sets.size()); ++set) BindBuffer(Stage::kFinal, set, 5, hud_runs_);
-    for (Stage stage : {Stage::kRule, Stage::kRuleCells})
-      for (uint32_t set = 0; set < uint32_t(P(stage).sets.size()); ++set) BindBuffer(stage, set, 3, rule_cells_);
+    for (uint32_t set = 0; set < uint32_t(P(Stage::kRuleCells).sets.size()); ++set) BindBuffer(Stage::kRuleCells, set, 2, rule_cells_);
+    // The blend, fused into the final pass's and the cleanup's stores, reads the cells' weights in binding 7 too.
+    if (HudBlendWord() != 0)
+      for (Stage stage : {Stage::kFinal, Stage::kClean})
+        for (uint32_t set = 0; set < uint32_t(P(stage).sets.size()); ++set) BindBuffer(stage, set, 7, rule_cells_);
     // The HUD rule's exclusion: the patch search and the camera read the cells' weights in binding 7 (the lab's density, the dummy here).
     if (HudExcludeWord() != 0)
       for (Stage stage : {Stage::kPatch, Stage::kPatch1, Stage::kCam, Stage::kDense, Stage::kDense1})
@@ -851,7 +856,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
       }
       Push cells;
       cells.a[0] = int32_t(width_); cells.a[1] = int32_t(height_); cells.a[2] = int32_t(RuleCellsW()); cells.a[3] = int32_t(RuleCellsH());
-      Dispatch(cmd, Stage::kRuleCells, 0, &cells, sizeof(cells), Groups(RuleCellsW(), 8), Groups(RuleCellsH(), 8));
+      Dispatch(cmd, Stage::kRuleCells, 0, &cells, sizeof(cells), Groups(width_, 8), Groups(height_, 8));   // per pixel, 2 x 2 cells a group
       ComputeBarrier(cmd);
     }
     // The pyramid: level 1 from the Reals (mode 2), each coarser level from the one above (mode 1, four bilinear fetches).
@@ -982,7 +987,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
     // RZ+ HUD hold: the pair's stamp (from 1), and on its first picture the runs advance.
     if (product_ && first) ++hud_pair_;
     fin.c[2] = product_ ? int32_t((hud_pair_ << 1) | (first ? 1u : 0u)) : 0;
-    fin.c[3] = 1 | 2;
+    fin.c[3] = HudBlendWord();   // the HUD rule's blend at the store (0: none; the shader reads nothing else here)
     fin.p[0] = kSigma; fin.p[1] = kDisagreement; fin.p[2] = product_ ? kLoopAt640 * float(width_) / 640.0f : kLoop * float(picture_scale); fin.p[3] = Phased() ? phase_ : 1.0f;
     Dispatch(cmd, Stage::kFinal, 0, &fin, sizeof(fin), Groups(PictureW(), 8), Groups(PictureH(), 8));
     ComputeBarrier(cmd);
@@ -1012,6 +1017,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
     clean.p[0] = kCleanLow; clean.p[1] = kCleanHigh;
     clean.b[0] = fin.a[3];                                                    // the flow's scale, as the final pass reads it
     clean.b[1] = phase_milli;                                                 // the output's time between A and B
+    clean.c[0] = HudBlendWord();                                              // the HUD rule's blend at the store
     if (cleanup) {
       Pass& pass = P(Stage::kClean);
       dispatch_.cmd_bind_pipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.pipeline);
@@ -1019,15 +1025,6 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
       dispatch_.cmd_push_constants(cmd, pass.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(clean), &clean);
       cmd_dispatch_indirect_(cmd, clean_.buffer(), 0);
     }
-    // RZ+ HUD rule: over the finished picture, the blend by the cells the flow part computed (on the flow's grid, through the picture's scale).
-    if (HudRule()) {
-      Push rule;
-      rule.a[0] = int32_t(PictureW()); rule.a[1] = int32_t(PictureH()); rule.a[2] = int32_t(RuleCellsW()); rule.a[3] = int32_t(RuleCellsH());
-      rule.c[0] = picture_scale;
-      ComputeBarrier(cmd);
-      Dispatch(cmd, Stage::kRule, 0, &rule, sizeof(rule), Groups(PictureW(), 8), Groups(PictureH(), 8));
-    }
-
     if (write_direct) {
       ImageBarrier(cmd, output.image, VK_IMAGE_LAYOUT_GENERAL, output.layout, kCompute, VK_ACCESS_2_SHADER_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);

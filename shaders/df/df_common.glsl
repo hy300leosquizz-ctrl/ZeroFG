@@ -125,6 +125,24 @@ float hud_hold(bool other, int px, int py, float t, int word, int scale) {
   return m * exp(-abs(tex_at(other, px, py) - t) / (255.0 * 0.06));
 }
 
+// The HUD rule's blend (ZFG_DF_HUD_RULE, df_hudrule.comp), where the final pass and the cleanup store the picture: X + g w (I - X), w the
+// cells' weights (dens[] past the runs, binding 7) bilinear over the picture (half-pixel centres, through the picture's scale), g the pixel's
+// own agreement exp(-||A - B||inf / 0.06), I the plain mean of the Reals. word = cells across | down << 12 | the picture's scale << 24 (0: X).
+vec3 hud_rule_blend(int x, int y, vec3 X, int word) {
+  if (word == 0) return X;
+  const int CW = word & 0xfff, CH = (word >> 12) & 0xfff, s = max(word >> 24, 1), n = CW * CH;
+  const vec2 sc = max((vec2(x, y) + 0.5) * (0.25 / float(s)) - 0.5, vec2(0.0));
+  const ivec2 i0 = min(ivec2(floor(sc)), ivec2(CW - 1, CH - 1)), i1 = min(i0 + 1, ivec2(CW - 1, CH - 1));
+  const vec2 l = sc - vec2(i0);
+  const float w = mix(mix(dens[n + i0.y * CW + i0.x], dens[n + i0.y * CW + i1.x], l.x),
+                      mix(dens[n + i1.y * CW + i0.x], dens[n + i1.y * CW + i1.x], l.x), l.y);
+  if (w < 1.0 / 1024.0) return X;
+  const vec3 A = texelFetch(realA, ivec2(x, y), 0).rgb, B = texelFetch(realB, ivec2(x, y), 0).rgb, d = abs(A - B);
+  const float g = exp(-max(d.x, max(d.y, d.z)) / 0.06) * w;
+  if (g < 1.0 / 1024.0) return X;
+  return X + g * (0.5 * (A + B) - X);
+}
+
 // The colour of a source word, 0..1.
 vec3 decode_word(uint w, bool ten_bit) {
   if (ten_bit) return vec3(float(w & 1023u), float((w >> 10) & 1023u), float((w >> 20) & 1023u)) / 1023.0;

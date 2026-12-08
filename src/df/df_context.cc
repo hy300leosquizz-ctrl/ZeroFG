@@ -19,6 +19,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -90,6 +91,11 @@ constexpr bool kHudZero = ZFG_DF_HUD_ZERO != 0;
 #define ZFG_DF_HUD_APPLY 1
 #endif
 constexpr bool kHudApply = ZFG_DF_HUD_APPLY != 0;
+// The rule's weights (shaders/df/df_hudrule.comp, pushed): bias, d, gx, gy, run, sat, run*low-d, then the estimator's gate (the cell weight
+// from which a cell is its own layer for ZFG_DF_HUD_EXCLUDE). From D:/dev/zerofg-logs/cnn_hud/night1/rule_noe_s8.json (rule_fit.py --no-e
+// --seed 8, fitted on the random raycaster suites over the RZ+ picture; seeds 7-9 agree within 0.1 dB per game clip).
+// A lab build (ZFG_DF_HUD_LAB) takes all eight from ZFG_HUD_PARAMS (comma separated): the core-in-the-loop search.
+constexpr float kHudRuleWeights[8] = {-2.6982496f, -0.7341298f, -0.1441675f, 3.9950218f, 2.5181661f, 2.7373297f, -0.3798004f, 0.0f};
 // RC5 as a product. A character the camera follows stands still on a running world: the search also starts from standing still and from last pair's answer, on the finest level and three above it, when
 // that costs at most this share of the level's flow. The flow is solved on the first level no wider than kFlowMaxWidth, and the loop's limit is for 640 wide and follows the picture.
 constexpr int kStartLevels = 3;
@@ -508,7 +514,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
     status = hud_runs_.Create(vulkan_, dispatch_, product_ ? pixels * 4 : 4, storage);
     if (status != Status::kSuccess) return status;
     // RZ+ HUD rule: per 4 x 4 cell its run of agreeing pairs and its weight (df_hudrule.comp), zeroed with the hold's runs.
-    status = rule_cells_.Create(vulkan_, dispatch_, HudRule() ? VkDeviceSize(RuleCellsW()) * RuleCellsH() * 2 * 4 : 4, storage);
+    status = rule_cells_.Create(vulkan_, dispatch_, HudRule() ? VkDeviceSize(RuleCellsW()) * RuleCellsH() * 3 * 4 : 4, storage);
     if (status != Status::kSuccess) return status;
     hud_runs_zeroed_ = rule_cells_zeroed_ = false;
 
@@ -856,6 +862,8 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
       }
       Push cells;
       cells.a[0] = int32_t(width_); cells.a[1] = int32_t(height_); cells.a[2] = int32_t(RuleCellsW()); cells.a[3] = int32_t(RuleCellsH());
+      for (int k = 0; k < 4; ++k) cells.p[k] = hud_params_[k];
+      for (int k = 0; k < 4; ++k) std::memcpy(&cells.c[k], &hud_params_[4 + k], sizeof(float));
       // No barrier of its own: the cells read only the Reals, like the pyramid's first level, and run alongside it (the owner's call,
       // 2026-12-08); the barrier after that level covers their writes for every later reader (the search, the final pass, the cleanup).
       Dispatch(cmd, Stage::kRuleCells, 0, &cells, sizeof(cells), Groups(width_, 8), Groups(height_, 8));   // per pixel, 2 x 2 cells a group
@@ -1120,7 +1128,22 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
   OwnedBuffer hud_runs_;      // RZ+ HUD hold: one run of pairs per picture pixel (product only)
   OwnedBuffer rule_cells_;    // RZ+ HUD rule: per 4 x 4 cell its run and its weight (ZFG_DF_HUD_RULE)
   bool hud_runs_zeroed_ = false;
-  bool rule_cells_zeroed_ = false;   // the HUD rule's cells, zeroed in the flow part
+  bool rule_cells_zeroed_ = false;
+  std::array<float, 8> hud_params_ = LoadHudParams();   // the rule's weights and gate (kHudRuleWeights; a lab build may override them)
+  static std::array<float, 8> LoadHudParams() {
+    std::array<float, 8> v;
+    for (int k = 0; k < 8; ++k) v[size_t(k)] = kHudRuleWeights[k];
+#if defined(ZFG_DF_HUD_LAB) && ZFG_DF_HUD_LAB
+    if (const char* e = std::getenv("ZFG_HUD_PARAMS")) {
+      char* end = nullptr;
+      for (int k = 0; k < 8 && *e; ++k, e = *end == ',' ? end + 1 : end) {
+        v[size_t(k)] = std::strtof(e, &end);
+        if (end == e) break;
+      }
+    }
+#endif
+    return v;
+  }   // the HUD rule's cells, zeroed in the flow part
   uint32_t hud_pair_ = 0;     // RZ+ HUD hold: the stamp of the pair being recorded (its runs carry the last pair they were seen in)
   PFN_vkCmdDispatchIndirect cmd_dispatch_indirect_ = nullptr;
   VkSampler sampler_ = VK_NULL_HANDLE;

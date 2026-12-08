@@ -112,6 +112,19 @@ float tex_at(bool b_side, int x, int y) {
   return texelFetch(texA, clamp(ivec2(x, y), ivec2(0), DF_LEVEL_SIZE(texA) - 1), 0).r;
 }
 
+// The HUD rule's hold on a level pixel (ZFG_DF_HUD_RULE, 2026-12-08): its cell's weight (dens[] past the runs, binding 7) times the pixel's
+// own A/B agreement on the level (t: its luma on one side, `other` the other side). word = cells across | cells down << 16 (0: none, 0 out);
+// scale = this level's pixel in the flow's pixels. The patch search and the camera leave it out; the finest flow gives it no motion.
+const float kHudGateLo = 0.0;
+float hud_hold(bool other, int px, int py, float t, int word, int scale) {
+  if (word == 0) return 0.0;
+  const int cw = word & 0xffff, ch = word >> 16;
+  const int cx = min((px * scale) >> 2, cw - 1), cy = min((py * scale) >> 2, ch - 1);
+  // Only a confident cell is its own layer (kHudGateLo: the cell weight that starts to count; 0 = the weight as it is).
+  const float m = clamp((dens[cw * ch + cy * cw + cx] - kHudGateLo) / (1.0 - kHudGateLo), 0.0, 1.0);
+  return m * exp(-abs(tex_at(other, px, py) - t) / (255.0 * 0.06));
+}
+
 // The colour of a source word, 0..1.
 vec3 decode_word(uint w, bool ten_bit) {
   if (ten_bit) return vec3(float(w & 1023u), float((w >> 10) & 1023u), float((w >> 20) & 1023u)) / 1023.0;

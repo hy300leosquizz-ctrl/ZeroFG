@@ -35,12 +35,9 @@ vec4 sum_group(vec4 v) {
 // The HUD rule's exclusion (ZFG_DF_HUD_RULE, 2026-12-08): the rule's cells come before the search, and a pixel the rule will hold (its
 // cell's weight, times its own agreement of A and B) is no evidence of the motion around it: a static HUD pulled the patches it touched to
 // standing still. pc.a.z = cells across | cells down << 16 (0: off, every weight 1 and the arithmetic exactly the unweighted search's),
-// pc.a.w = this level's pixel in the flow's pixels; the cells' weights are dens[] past the runs (binding 7).
+// pc.a.w = this level's pixel in the flow's pixels (df_common.glsl hud_hold).
 float hud_keep(bool i1b, int px, int py, float t) {
-  if (pc.a.z == 0) return 1.0;
-  const int cw = pc.a.z & 0xffff, ch = pc.a.z >> 16;
-  const int cx = min((px * pc.a.w) >> 2, cw - 1), cy = min((py * pc.a.w) >> 2, ch - 1);
-  return 1.0 - dens[cw * ch + cy * cw + cx] * exp(-abs(tex_at(i1b, px, py) - t) / (255.0 * 0.06));
+  return 1.0 - hud_hold(i1b, px, py, t, pc.a.z, pc.a.w);
 }
 
 // A start's cost over half the patch: mean-normalised (weighted), as the check at the end of the search.

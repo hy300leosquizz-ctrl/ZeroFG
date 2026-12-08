@@ -23,6 +23,10 @@ void main() {
   vec2 su = vec2(0.0);
   float sw = 0.0;
   int k = fo + y * w + x;
+  // The HUD rule (ZFG_DF_HUD_RULE, ZFG_DF_HUD_ZERO): on the finest level the pixels it holds are their own layer, and that layer stands
+  // still: their vector goes to zero by the hold (df_common.glsl hud_hold; floatBitsToInt(pc.p.x) its word, pc.p.y the level's scale).
+  // Without it the patch search, which leaves them out, handed them the motion of the world around them.
+  const float still = pc.c.y != 0 ? 1.0 - hud_hold(i1b, x, y, a0, floatBitsToInt(pc.p.x), int(pc.p.y)) : 1.0;
   // Inside the picture exactly four patches cover a pixel, with stride 4 and size 8: no loop and no branch for them.
   if (S == 4 && P == 8 && x >= 4 && y >= 4 && x < w - 8 && y < h - 8) {
 #define DF_ONE_PATCH(I, J) { \
@@ -40,10 +44,10 @@ void main() {
     if ((DF_PRODUCT_OPTS & 16) != 0 && pc.c.y != 0) {
       // Product RZ consumes the finest answer through its texture. Up will
       // replace this level's buffer before the next pair's patch reads it.
-      store_flow_t(d, x, y, su / sw);
+      store_flow_t(d, x, y, still * su / sw);
     } else {
-      flow[k] = su / sw;
-      if (pc.c.y != 0) store_flow_t(d, x, y, su / sw);
+      flow[k] = still * su / sw;
+      if (pc.c.y != 0) store_flow_t(d, x, y, still * su / sw);
     }
     return;
   }
@@ -64,10 +68,10 @@ void main() {
     }
   }
   if ((DF_PRODUCT_OPTS & 16) != 0 && pc.c.y != 0) {
-    if (sw > 0.0) store_flow_t(d, x, y, su / sw);
-    else store_flow_t(d, x, y, flow[k]);  // preserve the original Up result when no valid blend was made
+    if (sw > 0.0) store_flow_t(d, x, y, still * su / sw);
+    else store_flow_t(d, x, y, still * flow[k]);  // preserve the original Up result when no valid blend was made
   } else {
-    if (sw > 0.0) flow[k] = su / sw;
+    if (sw > 0.0) flow[k] = still * su / sw;
     if (pc.c.y != 0) store_flow_t(d, x, y, flow[k]);   // the finest level of the tx form, when no refinement follows
   }
 }

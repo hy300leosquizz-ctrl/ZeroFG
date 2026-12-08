@@ -856,8 +856,10 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
       }
       Push cells;
       cells.a[0] = int32_t(width_); cells.a[1] = int32_t(height_); cells.a[2] = int32_t(RuleCellsW()); cells.a[3] = int32_t(RuleCellsH());
+      // No barrier of its own: the cells read only the Reals, like the pyramid's first level, and run alongside it (the owner's call,
+      // 2026-12-08); the barrier after that level covers their writes for every later reader (the search, the final pass, the cleanup).
       Dispatch(cmd, Stage::kRuleCells, 0, &cells, sizeof(cells), Groups(width_, 8), Groups(height_, 8));   // per pixel, 2 x 2 cells a group
-      ComputeBarrier(cmd);
+      if (levels_.size() < 2) ComputeBarrier(cmd);   // a picture too small for a pyramid: no level-1 barrier follows
     }
     // The pyramid: level 1 from the Reals (mode 2), each coarser level from the one above (mode 1, four bilinear fetches).
     for (size_t l = 1; l < levels_.size(); ++l) {

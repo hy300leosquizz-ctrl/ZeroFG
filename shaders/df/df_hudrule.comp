@@ -1,0 +1,85 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// df HUD rule (ZFG_DF_HUD_RULE, 2026-12-08): a fixed logistic rule over cheap per-cell signals, on top of the RZ+ picture. Found with the
+// HUD net as an instrument (D:/dev/zerofg-depth testbed/tools/cnn_hud/rule_fit.py, night1 rule_rand: fitted only on the random raycaster
+// suites, it beat the rule fitted on game clips on all six held-out game clips, +0.68 dB mean on the HUD area against RZ+).
+// Same contract as the lab: S = X + g * up(w4) * (I - X), X the picture so far, I the plain mean of the Reals, g = exp(-||A - B||inf / tau)
+// per pixel, w4 = sigmoid(bias + weights . features) per 4 x 4 cell, up() bilinear (half-pixel centres, edge clamped).
+// Features per cell (as rule_fit.py, in this order):
+//   d    log(max ||A - B||inf + 1e-3) / 7 + 1        gx, gy  4 x max |horizontal| / |vertical| luma step of A
+//   e    4 x mean ||I - X||inf (the stake)            run     pairs in a row the cell agreed (max d < 0.02), capped at 8, / 8
+//   sat  2 x mean (max - min channel of A)            run*low-d  run / 8 where max d < 0.005
+// pc.a = (W, H, cells across, cells down), pc.b = (mode: 0 the cells, 1 the picture; 1 on the pair's first picture: the runs advance).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D realA;
+layout(binding = 1) uniform sampler2D realB;
+layout(binding = 2, rgb10_a2) uniform image2D picture;
+layout(std430, binding = 3) buffer Cells { uint cell[]; };   // [0, n): the runs; [n, 2 n): w4 as float bits
+layout(push_constant) uniform Push {
+  ivec4 a, b, c;
+  vec4 p;
+} pc;
+
+const vec3 kY = vec3(0.299, 0.587, 0.114);
+const float kTau = 0.06;
+#include "df_hudrule_weights.glsl"   // kBias, kW[7]
+
+float max3(vec3 v) { return max(v.x, max(v.y, v.z)); }
+float min3(vec3 v) { return min(v.x, min(v.y, v.z)); }
+
+void cells() {
+  const ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+  const int W = pc.a.x, H = pc.a.y, CW = pc.a.z, CH = pc.a.w;
+  if (c.x >= CW || c.y >= CH) return;
+  float dmax = 0.0, gx = 0.0, gy = 0.0, e = 0.0, sat = 0.0, n = 0.0;
+  for (int y = 0; y < 4; ++y) {
+    for (int x = 0; x < 4; ++x) {
+      const ivec2 q = 4 * c + ivec2(x, y);
+      if (q.x >= W || q.y >= H) continue;
+      const vec3 A = texelFetch(realA, q, 0).rgb, B = texelFetch(realB, q, 0).rgb, X = imageLoad(picture, q).rgb;
+      dmax = max(dmax, max3(abs(A - B)));
+      const float la = dot(A, kY);
+      if (q.x + 1 < W) gx = max(gx, abs(dot(texelFetch(realA, q + ivec2(1, 0), 0).rgb, kY) - la));
+      if (q.y + 1 < H) gy = max(gy, abs(dot(texelFetch(realA, q + ivec2(0, 1), 0).rgb, kY) - la));
+      e += max3(abs(0.5 * (A + B) - X));
+      sat += max3(A) - min3(A);
+      n += 1.0;
+    }
+  }
+  const uint i = uint(c.y * CW + c.x), cells_n = uint(CW * CH);
+  uint run = cell[i];
+  if (pc.b.y != 0) {
+    run = dmax < 0.02 ? min(run + 1u, 8u) : 0u;
+    cell[i] = run;
+  }
+  const float r = float(run) / 8.0;
+  const float f[7] = float[](log(dmax + 1e-3) / 7.0 + 1.0, 4.0 * gx, 4.0 * gy, 4.0 * e / n, r, 2.0 * sat / n, dmax < 0.005 ? r : 0.0);
+  float z = kBias;
+  for (int k = 0; k < 7; ++k) z += kW[k] * f[k];
+  cell[cells_n + i] = floatBitsToUint(1.0 / (1.0 + exp(-z)));
+}
+
+float w4(int x, int y) { return uintBitsToFloat(cell[uint(pc.a.z * pc.a.w) + uint(y * pc.a.z + x)]); }
+
+void apply() {
+  const ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+  const int W = pc.a.x, H = pc.a.y, CW = pc.a.z, CH = pc.a.w;
+  if (q.x >= W || q.y >= H) return;
+  // The bilinear upsampling of the cells (PyTorch's, align_corners = false): source = (q + 0.5) / 4 - 0.5, clamped at 0.
+  const vec2 s = max((vec2(q) + 0.5) * 0.25 - 0.5, vec2(0.0));
+  const ivec2 i0 = min(ivec2(floor(s)), ivec2(CW - 1, CH - 1));
+  const ivec2 i1 = min(i0 + 1, ivec2(CW - 1, CH - 1));
+  const vec2 l = s - vec2(i0);
+  const float w = mix(mix(w4(i0.x, i0.y), w4(i1.x, i0.y), l.x), mix(w4(i0.x, i1.y), w4(i1.x, i1.y), l.x), l.y);
+  if (w < 1.0 / 1024.0) return;
+  const vec3 A = texelFetch(realA, q, 0).rgb, B = texelFetch(realB, q, 0).rgb;
+  const float g = exp(-max3(abs(A - B)) / kTau) * w;
+  if (g < 1.0 / 1024.0) return;
+  const vec4 X = imageLoad(picture, q);
+  imageStore(picture, q, vec4(X.rgb + g * (0.5 * (A + B) - X.rgb), X.a));
+}
+
+void main() {
+  if (pc.b.x == 0) cells();
+  else apply();
+}

@@ -19,6 +19,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -77,9 +78,14 @@ constexpr bool kBaseClean = ZFG_RC7_BASE_CLEAN != 0;
 #endif
 constexpr bool kHudRule = ZFG_DF_HUD_RULE != 0;
 #ifndef ZFG_DF_HUD_EXCLUDE
-#define ZFG_DF_HUD_EXCLUDE 1
+#define ZFG_DF_HUD_EXCLUDE 0
 #endif
 constexpr bool kHudExclude = ZFG_DF_HUD_EXCLUDE != 0;
+// With the exclusion, the held pixels are a layer that stands still: their finest vectors go to zero (ZFG_DF_HUD_ZERO, default on).
+#ifndef ZFG_DF_HUD_ZERO
+#define ZFG_DF_HUD_ZERO 1
+#endif
+constexpr bool kHudZero = ZFG_DF_HUD_ZERO != 0;
 // RC5 as a product. A character the camera follows stands still on a running world: the search also starts from standing still and from last pair's answer, on the finest level and three above it, when
 // that costs at most this share of the level's flow. The flow is solved on the first level no wider than kFlowMaxWidth, and the loop's limit is for 640 wide and follows the picture.
 constexpr int kStartLevels = 3;
@@ -386,7 +392,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
   // The rule's cells lie on the flow's Reals (the search reads them); the apply maps the picture onto them.
   uint32_t RuleCellsW() const { return Groups(width_, 4); }
   uint32_t RuleCellsH() const { return Groups(height_, 4); }
-  // The patch search's and the camera's word for the rule's cells (df_patch_q.comp): 0 = no exclusion. The quad search only.
+  // The patch search's, the camera's and the finest densification's word for the rule's cells (df_patch_q.comp): 0 = no exclusion. The quad search only.
   int32_t HudExcludeWord() const { return HudRule() && kHudExclude && use_quad_ ? int32_t(RuleCellsW() | (RuleCellsH() << 16)) : 0; }
   void InvalidatePyramidCache() {
     pyramid_valid_ = pyramid_reuse_ = false;
@@ -742,7 +748,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
       for (uint32_t set = 0; set < uint32_t(P(stage).sets.size()); ++set) BindBuffer(stage, set, 3, rule_cells_);
     // The HUD rule's exclusion: the patch search and the camera read the cells' weights in binding 7 (the lab's density, the dummy here).
     if (HudExcludeWord() != 0)
-      for (Stage stage : {Stage::kPatch, Stage::kPatch1, Stage::kCam})
+      for (Stage stage : {Stage::kPatch, Stage::kPatch1, Stage::kCam, Stage::kDense, Stage::kDense1})
         for (uint32_t set = 0; set < uint32_t(P(stage).sets.size()); ++set) BindBuffer(stage, set, 7, rule_cells_);
     for (Stage stage : {Stage::kFinal, Stage::kClean})
       for (uint32_t set = 0; set < uint32_t(P(stage).sets.size()); ++set) BindStorageImage(stage, set, 20, fallback_output_.view());
@@ -910,6 +916,12 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
       dense.a[0] = int32_t(L.w); dense.a[1] = int32_t(L.h);
       dense.b[0] = int32_t(L.nx); dense.b[1] = int32_t(L.ny); dense.b[2] = L.flow0; dense.b[3] = kPatch;
       dense.c[0] = kStride; dense.c[1] = l == int(finest_) ? 1 : 0; dense.c[2] = 1;
+      // The HUD rule's still layer (ZFG_DF_HUD_ZERO): on the finest level the held pixels' vectors go to zero (df_dense.comp).
+      if (l == int(finest_) && kHudZero && HudExcludeWord() != 0) {
+        const int32_t word = HudExcludeWord();
+        std::memcpy(&dense.p[0], &word, sizeof(word));
+        dense.p[1] = float(1 << l);
+      }
       Dispatch(cmd, Stage::kDense, PyramidSet(uint32_t(l)), &dense, sizeof(dense), Groups(L.w, 8), Groups(L.h, 8));
       Dispatch(cmd, Stage::kDense1, PyramidSet(uint32_t(l)), &dense, sizeof(dense), Groups(L.w, 8), Groups(L.h, 8));
       ComputeBarrier(cmd);

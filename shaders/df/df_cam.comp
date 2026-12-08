@@ -22,13 +22,7 @@ void main() {
     int x = p % w, y = p / w, x2 = x + dx, y2 = y + dy;
     if (x2 < 0 || y2 < 0 || x2 >= w || y2 >= h) continue;
     // The HUD rule (ZFG_DF_HUD_RULE): a pixel the rule will hold does not vote; pc.a.z/w as in df_patch_q.comp (0: every pixel votes).
-    float k = 1.0;
-    if (pc.a.z != 0) {
-      const int cw = pc.a.z & 0xffff, ch = pc.a.z >> 16;
-      const int cx = min((x * pc.a.w) >> 2, cw - 1), cy = min((y * pc.a.w) >> 2, ch - 1);
-      const float a = tex_at(false, x, y);
-      k = 1.0 - dens[cw * ch + cy * cw + cx] * exp(-abs(tex_at(true, x, y) - a) / (255.0 * 0.06));
-    }
+    const float k = 1.0 - hud_hold(true, x, y, tex_at(false, x, y), pc.a.z, pc.a.w);
     s += k * vec2(abs(tex_at(false, x, y) - tex_at(true, x2, y2)), 1.0);
   }
   cam_sum[t] = s;

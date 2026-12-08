@@ -32,15 +32,26 @@ vec4 sum_group(vec4 v) {
   return v;
 }
 
-// A start's cost over half the patch: mean-normalised, as the check at the end of the search.
-float start_cost(bool i1b, int bx, int by, vec2 u, float T[NPX]) {
+// The HUD rule's exclusion (ZFG_DF_HUD_RULE, 2026-12-08): the rule's cells come before the search, and a pixel the rule will hold (its
+// cell's weight, times its own agreement of A and B) is no evidence of the motion around it: a static HUD pulled the patches it touched to
+// standing still. pc.a.z = cells across | cells down << 16 (0: off, every weight 1 and the arithmetic exactly the unweighted search's),
+// pc.a.w = this level's pixel in the flow's pixels; the cells' weights are dens[] past the runs (binding 7).
+float hud_keep(bool i1b, int px, int py, float t) {
+  if (pc.a.z == 0) return 1.0;
+  const int cw = pc.a.z & 0xffff, ch = pc.a.z >> 16;
+  const int cx = min((px * pc.a.w) >> 2, cw - 1), cy = min((py * pc.a.w) >> 2, ch - 1);
+  return 1.0 - dens[cw * ch + cy * cw + cx] * exp(-abs(tex_at(i1b, px, py) - t) / (255.0 * 0.06));
+}
+
+// A start's cost over half the patch: mean-normalised (weighted), as the check at the end of the search.
+float start_cost(bool i1b, int bx, int by, vec2 u, float T[NPX], float W[NPX]) {
   vec4 s = vec4(0.0);
   for (int q = 0; q < NPX; q += 2) {
     float e = tex_bil(i1b, float(bx + q % BW) + u.x, float(by + q / BW) + u.y) - T[q];
-    s += vec4(e, e * e, 0.0, 0.0);
+    s += W[q] * vec4(e, e * e, 1.0, 0.0);
   }
   vec4 t = sum_group(s);
-  return t.y - t.x * t.x / 32.0;
+  return t.y - t.x * t.x / max(t.z, 1e-6);
 }
 
 void main() {
@@ -58,21 +69,24 @@ void main() {
   int d = DF_DIR;
   int fo = pc.b.z + (zd ? d * w * h : 0), pb = zd ? d * nx * ny : 0;
   bool i0b = d != 0, i1b = !i0b;
-  float T[NPX], ax[NPX], ay[NPX];
+  float T[NPX], ax[NPX], ay[NPX], W[NPX];
   vec4 s0 = vec4(0.0);
   for (int q = 0; q < NPX; ++q) {
     int px = bx + q % BW, py = by + q / BW;
     T[q] = tex_at(i0b, px, py);
     ax[q] = 0.5 * (tex_at(i0b, px + 1, py) - tex_at(i0b, px - 1, py));
     ay[q] = 0.5 * (tex_at(i0b, px, py + 1) - tex_at(i0b, px, py - 1));
-    s0 += vec4(T[q], ax[q], ay[q], 0.0);
+    W[q] = hud_keep(i1b, px, py, T[q]);
+    s0 += W[q] * vec4(T[q], ax[q], ay[q], 1.0);
   }
-  vec4 m = sum_group(s0) / 64.0;
+  vec4 m = sum_group(s0);
+  const float wt = max(m.w, 1e-6);   // the patch's weight: 64 with the rule off
+  m /= wt;
   vec4 s1 = vec4(0.0);
   for (int q = 0; q < NPX; ++q) {
     ax[q] -= m.y;
     ay[q] -= m.z;
-    s1 += vec4(ax[q] * ax[q], ax[q] * ay[q], ay[q] * ay[q], 0.0);
+    s1 += W[q] * vec4(ax[q] * ax[q], ax[q] * ay[q], ay[q] * ay[q], 0.0);
   }
   vec4 hs = sum_group(s1);
   float det = hs.x * hs.z - hs.y * hs.y;
@@ -82,24 +96,24 @@ void main() {
   // level's width (0: no camera word this pair). A fast pan outruns the search's reach and RZ crossfaded A and B (Arkham 1 +1.25 dB).
   const bool cam = (DF_PRODUCT_OPTS & 32) != 0 && pc.c.w > 0 && c_pad[0] != 0u;
   if (pc.p.x != 0.0 || pc.p.y != 0.0 || cam) {
-    float best = start_cost(i1b, bx, by, u0, T) * pc.p.w;
+    float best = start_cost(i1b, bx, by, u0, T, W) * pc.p.w;
     vec2 pick = u0;
     if (cam) {
       int k = int(~c_pad[0] & 1023u), side = 2 * DF_CAM_R + 1;
       vec2 v = vec2(float(k % side - DF_CAM_R), float(k / side - DF_CAM_R)) * (float(w) / float(pc.c.w)) * (d == 0 ? 1.0 : -1.0);
-      float c = start_cost(i1b, bx, by, v, T);
+      float c = start_cost(i1b, bx, by, v, T, W);
       pick = c < best ? v : pick;
       best = c < best ? c : best;
     }
     if (pc.p.x != 0.0) {
-      float c = start_cost(i1b, bx, by, vec2(0.0), T);
+      float c = start_cost(i1b, bx, by, vec2(0.0), T, W);
       pick = c < best ? vec2(0.0) : pick;
       best = c < best ? c : best;
     }
     if (pc.p.y != 0.0) {
       // B of the last pair is A of this one: its field, turned around, sits on this very picture; on B it is the same motion, a pair later.
       vec2 last = textureLod(flowT1, (vec2(cx, cy) + 0.5) / vec2(w, h), 0.0).rg * pc.p.z * (d == 0 ? -1.0 : 1.0);
-      float c = start_cost(i1b, bx, by, last, T);
+      float c = start_cost(i1b, bx, by, last, T, W);
       pick = c < best ? last : pick;
     }
     u0 = pick;
@@ -111,7 +125,7 @@ void main() {
       vec4 sb = vec4(0.0);
       for (int q = 0; q < NPX; ++q) {
         float e = tex_bil(i1b, float(bx + q % BW) + u.x, float(by + q / BW) + u.y) - T[q];
-        sb += vec4(ax[q] * e, ay[q] * e, 0.0, 0.0);
+        sb += W[q] * vec4(ax[q] * e, ay[q] * e, 0.0, 0.0);
       }
       vec4 b = sum_group(sb);
       vec2 du = vec2(ixx * b.x + ixy * b.y, ixy * b.x + iyy * b.y);
@@ -125,10 +139,10 @@ void main() {
       float fx = float(bx + q % BW), fy = float(by + q / BW);
       float d0 = tex_bil(i1b, fx + u0.x, fy + u0.y) - T[q];
       float d1 = tex_bil(i1b, fx + u.x, fy + u.y) - T[q];
-      sd += vec4(d0, d0 * d0, d1, d1 * d1);
+      sd += W[q] * vec4(d0, d0 * d0, d1, d1 * d1);
     }
     vec4 s = sum_group(sd);
-    if (s.w - s.z * s.z / 64.0 > s.y - s.x * s.x / 64.0) u = u0;
+    if (s.w - s.z * s.z / wt > s.y - s.x * s.x / wt) u = u0;
   }
   if (live && lane == 0u) pflow[pb + j * nx + i] = u;
 }

@@ -90,6 +90,20 @@ constexpr bool kHudZero = ZFG_DF_HUD_ZERO != 0;
 #define ZFG_DF_HUD_APPLY 1
 #endif
 constexpr bool kHudApply = ZFG_DF_HUD_APPLY != 0;
+// The rule's diet (2026-12-08, S20 FE a1s, off 7.51 ms a pair): ZFG_DF_HUD_EVERY=N updates the cells every N pairs, their runs advancing N
+// at a time; the blend's per-pixel gate on |A - B| still guards what changed in between (2: -0.31 ms, HUD gain equal or a hair better on
+// five clips). ZFG_DF_HUD_REPLACE=1: the rule stands in for RZ+'s per-pixel hold (DF_PRODUCT_OPTS 64: -0.13 ms, the same gain; the rule
+// covers it). Both on: the rule +0.56 ms instead of +0.99. Tried and dropped: the nearest cell (no gain), the blend into the compact
+// words for the cleanup (-0.30 ms but half the HUD gain: the HUD sits in doubt, and the cleanup smears what the blend held), skipping the
+// cleanup's blend per tile (+0.9 ms on Turnip).
+#ifndef ZFG_DF_HUD_EVERY
+#define ZFG_DF_HUD_EVERY 2
+#endif
+constexpr uint32_t kHudEvery = ZFG_DF_HUD_EVERY < 1 ? 1u : ZFG_DF_HUD_EVERY > 8 ? 8u : uint32_t(ZFG_DF_HUD_EVERY);
+#ifndef ZFG_DF_HUD_REPLACE
+#define ZFG_DF_HUD_REPLACE 1
+#endif
+constexpr bool kHudReplace = ZFG_DF_HUD_REPLACE != 0;
 // The rule's weights (shaders/df/df_hudrule.comp, pushed): bias, d, gx, gy, run, sat, run*low-d, then the estimator's gate (the cell weight
 // from which a cell is its own layer for ZFG_DF_HUD_EXCLUDE). From D:/dev/zerofg-logs/cnn_hud/night1/rule_noe_s8.json (rule_fit.py --no-e
 // --seed 8, fitted on the random raycaster suites over the RZ+ picture; seeds 7-9 agree within 0.1 dB per game clip).
@@ -383,7 +397,8 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
   uint32_t PictureH() const { return picture_h_ ? picture_h_ : height_; }
   // RC6/RC7 consume flow_buffer() as FP32, so their source contexts must
   // neither omit that store nor skip a cleanup summary its shader expects.
-  int ProductOpts() const { return product_ ? kProductOpts : 0; }
+  // With the HUD rule (and ZFG_DF_HUD_REPLACE, the default) the rule stands in for RZ+'s per-pixel hold (bit 64).
+  int ProductOpts() const { return product_ ? (HudRule() && kHudReplace ? kProductOpts & ~64 : kProductOpts) : 0; }
   // The final pass's form: the texture form, the sharp colour, the compact words, the output written here and the cleanup only around doubts.
   int FinalOpts() const { return 1 | 2 | 1024 | 2048 | (starts_ ? 64 : 0) | (product_ ? 4096 | 8192 : 0); }
   bool Phased() const { return std::abs(phase_ - 0.5f) > 0.0001f; }
@@ -511,6 +526,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
     status = rule_cells_.Create(vulkan_, dispatch_, HudRule() ? (VkDeviceSize(RuleCellsW()) * RuleCellsH() * 3 + 8) * 4 : 4, storage);
     if (status != Status::kSuccess) return status;
     hud_runs_zeroed_ = rule_cells_zeroed_ = false;
+    rule_pair_ = 0;
 
     VkSamplerCreateInfo sampler_info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sampler_info.magFilter = VK_FILTER_LINEAR;
@@ -868,10 +884,12 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
       q.a[0] = int32_t(c.w); q.a[1] = int32_t(c.h); q.a[2] = c.pyr_a; q.a[3] = c.pyr_b;
       q.b[0] = int32_t(f.w); q.b[1] = int32_t(f.h); q.b[2] = f.pyr_a; q.b[3] = f.pyr_b;
       q.c[0] = l == 1 ? 2 : 1;
-      if (l == 1 && HudRule()) q.c[1] = int32_t(RuleCellsW() | (RuleCellsH() << 16));   // the HUD rule's cells (df_down.comp)
+      if (l == 1 && HudRule() && rule_pair_ % kHudEvery == 0)   // the HUD rule's cells (df_down.comp)
+        q.c[1] = int32_t(RuleCellsW() | (RuleCellsH() << 16) | (kHudEvery << 28));
       Dispatch(cmd, pyramid_reuse_ ? Stage::kDownB : Stage::kDown, PyramidSet(uint32_t(l)), &q, sizeof(q), Groups(c.w, 8), Groups(c.h, 8));
       ComputeBarrier(cmd);
     }
+    if (HudRule()) ++rule_pair_;
     // Coarse to fine: the starting flow, the patch search and the densification, both directions at once.
     const int top = int(levels_.size()) - 1;
     // RZ+: the camera's shift on the coarsest level (shaders/df/df_cam.comp), one group per candidate shift, into c_pad[0] of the cleanup
@@ -1121,6 +1139,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
   OwnedBuffer rule_cells_;    // RZ+ HUD rule: per 4 x 4 cell its run and its weight (ZFG_DF_HUD_RULE)
   bool hud_runs_zeroed_ = false;
   bool rule_cells_zeroed_ = false;
+  uint32_t rule_pair_ = 0;   // pairs since the cells were zeroed (ZFG_DF_HUD_EVERY)
   std::array<float, 8> hud_params_ = LoadHudParams();   // the rule's weights and gate (kHudRuleWeights; a lab build may override them)
   static std::array<float, 8> LoadHudParams() {
     std::array<float, 8> v;

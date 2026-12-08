@@ -9,7 +9,7 @@
 // DF_OPTS bit 0 also writes the legacy buffers; bit 1 builds B only,
 // retaining A from the previous pair without changing B's arithmetic or R16F store.
 // RZ+ HUD rule (ZFG_DF_HUD_RULE, 2026-12-08; the owner: replace a pass, do not add one): the first level from the Reals also makes the
-// rule's cells (pc.c.y = cells across | cells down << 16, 0: none). Each invocation takes its 2 x 2 Real pixels' signals (fetched exactly,
+// rule's cells (pc.c.y = cells across | cells down << 16 | pairs since the last update << 28, 0: none). Each invocation takes its 2 x 2 Real pixels' signals (fetched exactly,
 // in the cache its bilinear taps just filled), the workgroup's 8 x 8 = 4 x 4 cells reduce in shared memory, and each cell's run, weight
 // and estimator hold go to dens[] (binding 7): [0, n) the runs (as floats), [n, 2 n) w4, [2 n, 3 n) the hold, [3 n, 3 n + 8) the rule's
 // numbers (bias, d, gx, gy, run, sat, run*low-d, gate; the host writes them). Features as rule_fit.py --no-e (see df_context.cc).
@@ -50,7 +50,7 @@ void hud_cells(int x, int y, bool inside) {
   barrier();
   const ivec2 l = ivec2(gl_LocalInvocationID.xy);
   if ((l.x & 1) != 0 || (l.y & 1) != 0) return;
-  const int CW = pc.c.y & 0xffff, CH = pc.c.y >> 16;
+  const int CW = pc.c.y & 0xffff, CH = (pc.c.y >> 16) & 0xfff, step = max(pc.c.y >> 28, 1);   // step: pairs since the last update
   const ivec2 c = ivec2(x, y) >> 1;
   if (c.x >= CW || c.y >= CH) return;
   vec4 s = vec4(0.0);
@@ -65,7 +65,7 @@ void hud_cells(int x, int y, bool inside) {
   if (cnt == 0.0) return;
   const int nc = CW * CH, i = c.y * CW + c.x;
   const float dmax = s.x;
-  const float run = dmax < 0.02 ? min(dens[i] + 1.0, 8.0) : 0.0;
+  const float run = dmax < 0.02 ? min(dens[i] + float(step), 8.0) : 0.0;
   dens[i] = run;
   const float r = run / 8.0;
   const int P = 3 * nc;   // the rule's numbers

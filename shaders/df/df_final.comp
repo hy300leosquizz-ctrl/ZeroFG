@@ -49,6 +49,8 @@ void main() {
   vec2 pa, pb;
   float ea, eb, dis;
   vec3 ca, cb;
+  vec3 here_ab[2] = vec3[2](vec3(0.0), vec3(0.0));   // A and B in place when the HUD hold fetched them: the rule's blend reuses them
+  bool have_here = false;
   if (tx) {
     vec2 t0 = 0.25 * (full_flow_m(1, sc, px, py) - full_flow_m(0, sc, px, py));
     pa = vec2(px, py) + t0;
@@ -126,6 +128,9 @@ void main() {
       if ((DF_OPTS & 4096) != 0 && (dis > pc.p.y || hud)) {
         vec3 here_a = texelFetch(realA, ivec2(x, y), 0).rgb, here_b = texelFetch(realB, ivec2(x, y), 0).rgb, differ = abs(here_a - here_b);
         float most = max(differ.x, max(differ.y, differ.z));
+        here_ab[0] = here_a;
+        here_ab[1] = here_b;
+        have_here = true;
         bool held = false;
         if (hud) {
           // The cheap test first: most moving pixels differ in place and never fetch the four texture taps. The run is written only when
@@ -225,7 +230,8 @@ void main() {
     if ((DF_OPTS & 2048) != 0) {
 #ifdef ZFG_DF_IMAGE_OUT
       // The HUD rule's blend (pc.c.w, df_common.glsl): on the output only; the cleanup reads the compact words as before and blends at its own store.
-      imageStore(out_image, ivec2(x, y), vec4(hud_rule_blend(x, y, vec3(q) / 1023.0, pc.c.w), 1.0));
+      const vec3 X = vec3(q) / 1023.0;
+      imageStore(out_image, ivec2(x, y), vec4(have_here ? hud_rule_blend_ab(x, y, X, pc.c.w, here_ab[0], here_ab[1]) : hud_rule_blend(x, y, X, pc.c.w), 1.0));
 #else
       out_words[i] = q.r | (q.g << 10) | (q.b << 20) | (3u << 30);
 #endif

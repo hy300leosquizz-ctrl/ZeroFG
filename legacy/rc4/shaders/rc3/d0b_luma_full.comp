@@ -1,0 +1,24 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// D0b Frontend, full-resolution luma plane (R8). One source per dispatch. It is what the fine
+// verification (D4) matches against: the 20 px pyramid of D0 averages the high-frequency content away
+// (a cell of grain is a constant plus noise at that scale), while at full resolution the same grain
+// is a sharp, unique correlation peak. Rec.709 luma of the sampled RGB, as the pyramid.
+// B needs a full plane. A's fixed lattice comes from D0a.
+#include "rc3_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D source_image;
+layout(r8, binding = 1) uniform writeonly image2D luma_out;
+
+layout(push_constant) uniform LumaPush {
+  ivec2 extent;
+} pc;
+
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (any(greaterThanEqual(p, pc.extent))) {
+    return;
+  }
+  imageStore(luma_out, p, vec4(SourceLuma(source_image, p), 0.0, 0.0, 1.0));
+}

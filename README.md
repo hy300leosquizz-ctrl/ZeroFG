@@ -420,6 +420,9 @@ AI-generated analysis, designs, code and documentation are engineering inputs. F
 
 ## License
 
+The [historical RC4 engine](legacy/rc4/README.md) is available as an independent package.
+Its [MIT license](legacy/rc4/LICENSE) applies exclusively to the files under `legacy/rc4/`.
+
 Dual-licensed: you may use ZeroFG under the **Apache License, Version 2.0**
 ([`LICENSE`](LICENSE)) or under the **GNU General Public License, version 2 or
 (at your option) any later version** ([`LICENSE-GPL-2.0`](LICENSE-GPL-2.0)), at

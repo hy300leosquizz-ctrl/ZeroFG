@@ -1,0 +1,23 @@
+#version 460
+
+// Copy the active picture to origin (0, 0), extending its edges into the
+// processing extent. Address in integer texels so RGB10A2 survives exactly.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D physical_input;
+layout(binding = 1, rgb10_a2) uniform writeonly image2D working_input;
+
+layout(push_constant) uniform Geometry {
+  ivec2 active_origin;
+  ivec2 working_size;
+  ivec2 active_size;
+} geometry;
+
+void main() {
+  ivec2 dst = ivec2(gl_GlobalInvocationID.xy);
+  if (all(lessThan(dst, geometry.working_size))) {
+    ivec2 last = geometry.active_origin + geometry.active_size - ivec2(1);
+    ivec2 src = clamp(geometry.active_origin + dst, geometry.active_origin, last);
+    vec4 rgba = texelFetch(physical_input, src, 0);
+    imageStore(working_input, dst, rgba);
+  }
+}

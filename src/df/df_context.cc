@@ -92,12 +92,13 @@ constexpr bool kHudZero = ZFG_DF_HUD_ZERO != 0;
 constexpr bool kHudApply = ZFG_DF_HUD_APPLY != 0;
 // The rule's diet (2026-12-08, S20 FE a1s, off 7.51 ms a pair): ZFG_DF_HUD_EVERY=N updates the cells every N pairs, their runs advancing N
 // at a time; the blend's per-pixel gate on |A - B| still guards what changed in between (2: -0.31 ms, HUD gain equal or a hair better on
-// five clips). ZFG_DF_HUD_REPLACE=1: the rule stands in for RZ+'s per-pixel hold (DF_PRODUCT_OPTS 64: -0.13 ms, the same gain; the rule
-// covers it). Both on: the rule +0.56 ms instead of +0.99. Tried and dropped: the nearest cell (no gain), the blend into the compact
+// five clips; 4, the default: -0.45 ms, the same again: Arkham 2 HUD +0.500, Arkham 1 +0.972, Katamari +0.101, GoW whole +0.079).
+// ZFG_DF_HUD_REPLACE=1: the rule stands in for RZ+'s per-pixel hold (DF_PRODUCT_OPTS 64: -0.13 ms, the same gain; the rule
+// covers it). Both on: the rule +0.40 ms instead of +0.99. Tried and dropped: the nearest cell (no gain), the blend into the compact
 // words for the cleanup (-0.30 ms but half the HUD gain: the HUD sits in doubt, and the cleanup smears what the blend held), skipping the
-// cleanup's blend per tile (+0.9 ms on Turnip).
+// cleanup's blend per tile (+0.9 ms on Turnip), the cells reduced by subgroup shuffles instead of shared memory (no gain).
 #ifndef ZFG_DF_HUD_EVERY
-#define ZFG_DF_HUD_EVERY 2
+#define ZFG_DF_HUD_EVERY 4
 #endif
 constexpr uint32_t kHudEvery = ZFG_DF_HUD_EVERY < 1 ? 1u : ZFG_DF_HUD_EVERY > 8 ? 8u : uint32_t(ZFG_DF_HUD_EVERY);
 #ifndef ZFG_DF_HUD_REPLACE

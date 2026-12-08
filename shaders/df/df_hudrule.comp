@@ -15,7 +15,7 @@
 //   run  pairs in a row the cell agreed (max d < 0.02), capped at 8, / 8
 //   sat  2 x mean (max - min channel of A)            run*low-d  run / 8 where max d < 0.005
 // pc.a = (W, H, cells across, cells down) of the flow's Reals, dispatched over the pixels; the runs advance on every dispatch.
-// The cells buffer: [0, n) the runs, [n, 2 n) w4 as float bits.
+// The cells buffer: [0, n) the runs, [n, 2 n) w4 as float bits (the blend), [2 n, 3 n) the estimator's hold (w4 through the gate).
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D realA;
 layout(binding = 1) uniform sampler2D realB;
@@ -27,7 +27,6 @@ layout(push_constant) uniform Push {
 
 const vec3 kY = vec3(0.299, 0.587, 0.114);
 const float kFloor = 0.15;
-#include "df_hudrule_weights.glsl"   // kBias, kW[7]
 
 float max3(vec3 v) { return max(v.x, max(v.y, v.z)); }
 float min3(vec3 v) { return min(v.x, min(v.y, v.z)); }
@@ -70,9 +69,14 @@ void main() {
   cell[i] = run;
   const float r = float(run) / 8.0;
   const float f[7] = float[](log(dmax + 1e-3) / 7.0 + 1.0, 4.0 * gx, 4.0 * gy, 0.0, r, 2.0 * sat / n, dmax < 0.005 ? r : 0.0);
-  float z = kBias;
-  for (int k = 0; k < 7; ++k) z += kW[k] * f[k];
+  // The weights come from the host (src/df/df_context.cc kHudRuleWeights; a lab build may override them): pc.p = (bias, d, gx, gy),
+  // pc.c = float bits of (run, sat, run*low-d, the estimator's gate). e (f[3]) has no weight: there is no picture yet.
+  const float z = pc.p.x + pc.p.y * f[0] + pc.p.z * f[1] + pc.p.w * f[2] +
+                  intBitsToFloat(pc.c.x) * f[4] + intBitsToFloat(pc.c.y) * f[5] + intBitsToFloat(pc.c.z) * f[6];
   // A weight under kFloor blends next to nothing (6 % toward the mean at the bias alone) but made every pixel fetch both Reals at the store.
   const float w4 = 1.0 / (1.0 + exp(-z));
   cell[cells_n + i] = floatBitsToUint(w4 < kFloor ? 0.0 : w4);
+  // The estimator's hold (df_common.glsl hud_hold, with ZFG_DF_HUD_EXCLUDE): only a confident cell is its own layer, from the gate up.
+  const float lo = intBitsToFloat(pc.c.w);
+  cell[2u * cells_n + i] = floatBitsToUint(clamp((w4 - lo) / max(1.0 - lo, 1e-3), 0.0, 1.0));
 }

@@ -60,7 +60,7 @@ void main() {
     // flows live on A and on B, so nothing is rescaled from a middle field: the motion of what is at this pixel at that time is the two flows
     // read here, the nearer Real's weighing more (at 0.5 it is the middle's own (F01 - F10) / 2); A's sample lies t of it back, B's 1 - t on.
     const float tph = pc.p.w;
-    const vec2 mo = (1.0 - tph) * full_flow_m(0, sc, px, py) - tph * full_flow_m(1, sc, px, py);
+    vec2 mo = (1.0 - tph) * full_flow_m(0, sc, px, py) - tph * full_flow_m(1, sc, px, py);
     pa = vec2(px, py) - tph * mo;
     pb = vec2(px, py) + (1.0 - tph) * mo;
 #endif
@@ -87,6 +87,56 @@ void main() {
       eb = length(fb + full_flow_t(0, sc, pb.x + fb.x, pb.y + fb.y));
     }
     dis = 255.0 * abs(dot(ca - cb, vec3(0.299, 0.587, 0.114)));  // the doubt keeps the bilinear taps
+#if defined(ZFG_DF_EDGE_CAND) && ZFG_DF_EDGE_CAND > 0
+    {
+      // lab only (CMake ZEROFG_DF_EDGE_CAND, the bubble, 2026-12-09): next to a character the solved motion carries the character's own vector
+      // 16-32 px into the background (street_turn: a 0.2 at 0-8 px, 0.6 at 16-24, ~1 past 48), so the ring around him moves with him. Here the
+      // motions read 16, 32 and 48 px away in eight directions compete with the pixel's own by the A/B luma disagreement over a plus of five
+      // taps (the RC3 rule's test, sym_sad5's, in the phase form: A at p - t m, B at p + (1 - t) m); a winner must beat it by a fifth.
+#ifdef ZFG_PHASE
+      const float te = pc.p.w;
+      vec2 me = mo;
+#else
+      const float te = 0.5;
+      vec2 me = -2.0 * t0;
+#endif
+      const vec3 Le = vec3(0.299, 0.587, 0.114);
+      float best = 0.0;
+      for (int k = 0; k < 5; ++k) {
+        vec2 d = k == 0 ? vec2(0.0) : vec2(k == 1 ? 2.0 : k == 2 ? -2.0 : 0.0, k == 3 ? 2.0 : k == 4 ? -2.0 : 0.0);
+        best += abs(dot(real_bil(0, px + d.x - te * me.x, py + d.y - te * me.y) - real_bil(1, px + d.x + (1.0 - te) * me.x, py + d.y + (1.0 - te) * me.y), Le));
+      }
+      const float here = best;
+      vec2 bm = me;
+      for (int r = 1; r <= 3; ++r)
+        for (int k = 0; k < 8; ++k) {
+          vec2 dir = vec2(k == 0 ? 1.0 : k == 1 ? -1.0 : k >= 4 ? (k % 2 == 0 ? 0.7071 : -0.7071) : 0.0,
+                          k == 2 ? 1.0 : k == 3 ? -1.0 : k >= 4 ? (k < 6 ? 0.7071 : -0.7071) : 0.0);
+          vec2 o = 16.0 * float(r) * dir;
+          vec2 mc = (1.0 - te) * full_flow_t(0, sc, px + o.x, py + o.y) - te * full_flow_t(1, sc, px + o.x, py + o.y);
+          float sc5 = 0.0;
+          for (int q = 0; q < 5; ++q) {
+            vec2 d = q == 0 ? vec2(0.0) : vec2(q == 1 ? 2.0 : q == 2 ? -2.0 : 0.0, q == 3 ? 2.0 : q == 4 ? -2.0 : 0.0);
+            sc5 += abs(dot(real_bil(0, px + d.x - te * mc.x, py + d.y - te * mc.y) - real_bil(1, px + d.x + (1.0 - te) * mc.x, py + d.y + (1.0 - te) * mc.y), Le));
+          }
+          if (sc5 < best) { best = sc5; bm = mc; }
+        }
+      if (best < 0.8 * here && bm != me) {
+        pa = vec2(px, py) - te * bm;
+        pb = vec2(px, py) + (1.0 - te) * bm;
+        ca = real_bil(0, pa.x, pa.y);
+        cb = real_bil(1, pb.x, pb.y);
+        fa = full_flow_g(0, sc, pa.x, pa.y, dot(ca, kLuma));
+        fb = full_flow_g(1, sc, pb.x, pb.y, dot(cb, kLuma));
+        ea = length(fa - bm);
+        eb = length(fb + bm);
+        dis = 255.0 * abs(dot(ca - cb, Le));
+#ifdef ZFG_PHASE
+        mo = bm;
+#endif
+      }
+    }
+#endif
     if ((DF_OPTS & 128) != 0 && dis > pc.p.y) {
       // bit 7, the symmetric candidates (the RC3 rule: the output's two samples must agree): where the two sides disagree, the midpoint motions
       // of the neighbours 8 and 16 px away and zero compete by the A/B luma disagreement over a plus of five taps; the winner replaces t0.
@@ -219,6 +269,21 @@ void main() {
     sp = mix(bw, splat, t);
   }
   bool doubt = dis > pc.p.y || min(ea, eb) > pc.p.z;
+#if defined(ZFG_DF_FLOW_OUT) && ZFG_DF_FLOW_OUT > 0 && defined(ZFG_PHASE)
+  // lab only (CMake ZEROFG_DF_FLOW_OUT, the bubble): the motion read at this pixel as the picture, 0.5 + v / 256 in R and G, no cleanup.
+  // 1: F01 as the phase form reads it (full_flow_m 0), 2: F10 (full_flow_m 1), 3: the phase motion mo.
+  {
+#if ZFG_DF_FLOW_OUT == 1
+    vec2 v = full_flow_m(0, sc, px, py);
+#elif ZFG_DF_FLOW_OUT == 2
+    vec2 v = full_flow_m(1, sc, px, py);
+#else
+    vec2 v = (1.0 - pc.p.w) * full_flow_m(0, sc, px, py) - pc.p.w * full_flow_m(1, sc, px, py);
+#endif
+    sp = vec3(clamp(0.5 + v / 256.0, 0.0, 1.0), 0.0);
+    doubt = false;
+  }
+#endif
   if ((DF_OPTS & 1024) != 0) {   // bit 10: the compact form for df_clean_t: one word per pixel
     uvec3 q = uvec3(clamp(sp, 0.0, 1.0) * 1023.0 + 0.5);
     midw[i] = q.r | (q.g << 10) | (q.b << 20) | (doubt ? 1u << 30 : 0u);

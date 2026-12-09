@@ -200,19 +200,15 @@ void main() {
     cb = src_bil(1, W, H, pb.x, pb.y, ten);
     dis = abs(plane_bil(pc.c.x, W, H, pa.x, pa.y) - plane_bil(pc.c.y, W, H, pb.x, pb.y));
   }
-  float s2 = pc.p.x * pc.p.x;
-  float e0 = (DF_OPTS & 8) != 0 ? min(ea, eb) : 0.0;  // bit 3: the loop errors relative to the better side (both loops open: not a 50/50 blend)
-  float wa = exp(-(ea - e0) * (ea - e0) / s2) + 1e-3, wb = exp(-(eb - e0) * (eb - e0) / s2) + 1e-3;
+  // The two warps by time alone (F0, Super Zeromeia 2026-12-09): 50/50 in the middle, 1 - t and t at a phase. Weighting them by their loop
+  // errors (exp(-e^2 / 1.5^2), until then) lost on every clip at x2 and x4, at every width tried (1.5 to 12 px); the loop errors still
+  // feed the doubt below. The bits 3 to 5 of the options (the relative loop, one side where the colours disagree) went with it: off in
+  // every build since FinalOpts.
 #ifdef ZFG_PHASE
-  // The nearer Real weighs more in time, on top of what each side's motion says (at 0.5: both by 1).
-  wa *= 2.0 * (1.0 - pc.p.w);
-  wb *= 2.0 * pc.p.w;
+  vec3 bw = mix(ca, cb, pc.p.w);
+#else
+  vec3 bw = 0.5 * (ca + cb);
 #endif
-  vec3 bw = (wa * ca + wb * cb) / (wa + wb);
-  if ((DF_OPTS & 16) != 0) {  // bit 4: where the two colours disagree, one side only (the better loop; bit 5: B only when its loop is 0.5 px better)
-    bool use_b = (DF_OPTS & 32) != 0 ? eb < ea - 0.5 : eb < ea;
-    bw = mix(bw, use_b ? cb : ca, smoothstep(pc.p.y, 2.0 * pc.p.y, dis));
-  }
   int i = y * W + x;
   uint wsum = (DF_OPTS & 512) != 0 ? acc[i * 4 + 3] : 0u;   // bit 9: there are splats, else the backward form alone
   vec3 sp = bw;

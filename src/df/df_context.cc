@@ -59,7 +59,6 @@ constexpr int32_t kPatch = 8, kStride = 4, kIterations = 2;
 constexpr int32_t kProductIterations = 4;
 constexpr uint32_t kFinest = 1;                    // the flow is solved down to level 1 (half resolution)
 constexpr size_t kMaxLevels = 16;                  // 16384 px halves to the 24 px floor in 10 levels
-constexpr float kSigma = 1.5f;                     // the loop-error weight of the two warps
 constexpr float kDisagreement = 35.0f;             // luma (0..255) the two warps may disagree by before a pixel is doubtful
 constexpr float kLoop = 1.0f;                      // px the forward-backward loop may miss by
 constexpr float kCleanLow = 0.30f, kCleanHigh = 0.70f;  // the doubt density ramp of the blend
@@ -1021,7 +1020,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
     if (product_ && first) ++hud_pair_;
     fin.c[2] = product_ ? int32_t((hud_pair_ << 1) | (first ? 1u : 0u)) : 0;
     fin.c[3] = HudBlendWord();   // the HUD rule's blend at the store (0: none; the shader reads nothing else here)
-    fin.p[0] = kSigma; fin.p[1] = kDisagreement; fin.p[2] = product_ ? kLoopAt640 * float(width_) / 640.0f : kLoop * float(picture_scale); fin.p[3] = Phased() ? phase_ : 1.0f;
+    fin.p[0] = 0.0f;  /* free: the warps are weighted by time alone (F0) */ fin.p[1] = kDisagreement; fin.p[2] = product_ ? kLoopAt640 * float(width_) / 640.0f : kLoop * float(picture_scale); fin.p[3] = Phased() ? phase_ : 1.0f;
     Dispatch(cmd, Stage::kFinal, 0, &fin, sizeof(fin), Groups(PictureW(), 8), Groups(PictureH(), 8));
     ComputeBarrier(cmd);
 

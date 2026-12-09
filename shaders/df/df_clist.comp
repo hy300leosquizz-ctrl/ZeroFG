@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// df: the tiles the cleanup has to touch: a doubt is at most 4 pixels from what it changes, so those with a flag in their 3 x 3. pc.a = (W, H, 0: list, 1: the dispatch's arguments, one lane).
+// df: the tiles the cleanup has to touch: a doubt is at most 4 pixels from what it changes, so those with a flag in their cross (D0, below). pc.a = (W, H, 0: list, 1: the dispatch's arguments, one lane).
 #include "df_common.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -20,12 +20,16 @@ void main() {
   }
   ivec2 q = ivec2(gl_GlobalInvocationID.xy);
   if (q.x >= tw || q.y >= th) return;
+  // D0 (Super Zeromeia, 2026-12-09): the cross of tiles, not their 3 x 3. The cleanup changes a colour only where 25 or more of the 81
+  // pixels of its 9 x 9 window are doubtful (df_clean_t.comp, kCleanLow 0.30). A window of radius 4 in a 16 x 16 tile crosses at most one
+  // tile border per axis, so with this tile and its four side neighbours clean it reaches at most one diagonal tile and at most 4 x 4 = 16
+  // of its marks: never 25. A tile outside the cross would run the cleanup for a weight that is zero everywhere: the same picture, less work.
+  const ivec2 kCross[5] = ivec2[5](ivec2(0, 0), ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
   uint any_flag = 0u;
-  for (int b = -1; b <= 1; ++b)
-    for (int a = -1; a <= 1; ++a) {
-      ivec2 t = clamp(q + ivec2(a, b), ivec2(0), ivec2(tw - 1, th - 1));
-      any_flag |= c_words[t.y * tw + t.x];
-    }
+  for (int k = 0; k < 5; ++k) {
+    ivec2 t = clamp(q + kCross[k], ivec2(0), ivec2(tw - 1, th - 1));
+    any_flag |= c_words[t.y * tw + t.x];
+  }
   if (any_flag == 0u) return;
   uint at;
   if ((DF_PRODUCT_OPTS & 1) != 0) at = atomicAdd(c_args.x, 1u);

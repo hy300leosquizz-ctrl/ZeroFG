@@ -1,7 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 // df 1.2.1 (DF_PRODUCT_OPTS 512): the halo disguise's decision, one lane per 4 x 4 block of the picture, for the blocks of the tiles the cleanup
-// lists (a flag in their tile's 3 x 3). It runs apart from the cleanup because a GPU wave pays for the decision whenever any of its lanes needs
+// lists (a flag in their tile's cross, D0). It runs apart from the cleanup because a GPU wave pays for the decision whenever any of its lanes needs
 // it: inside the cleanup that was nearly every wave of a fast pan, here every lane decides a block of its own. Writes vrs[3 i ..] = (v, applies)
 // for block i (row-major, (W + 3) / 4 blocks a row); df_clean_t.comp fills the block's doubtful pixels along v.
 // pc.a = (W, H, 0, 0), pc.b = (the flow's scale, the phase x 1000, 0, 0).
@@ -113,12 +113,13 @@ void main() {
   if (b.x >= bw || b.y >= bh) return;
   int tw = (W + 15) / 16, th = (H + 15) / 16;
   ivec2 t = b / 4;
+  // The same cross as df_clist.comp (D0): a block of a tile outside it is never read, its cleanup weight being zero everywhere.
+  const ivec2 kCross[5] = ivec2[5](ivec2(0, 0), ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
   uint any_flag = 0u;
-  for (int y = -1; y <= 1; ++y)
-    for (int x = -1; x <= 1; ++x) {
-      ivec2 q = clamp(t + ivec2(x, y), ivec2(0), ivec2(tw - 1, th - 1));
-      any_flag |= c_words[q.y * tw + q.x];
-    }
+  for (int k = 0; k < 5; ++k) {
+    ivec2 q = clamp(t + kCross[k], ivec2(0), ivec2(tw - 1, th - 1));
+    any_flag |= c_words[q.y * tw + q.x];
+  }
   vec2 v = vec2(0.0);
   bool ok = any_flag != 0u && halo_decide(min(b * 4 + 1, ivec2(W - 1, H - 1)), W, H, v);
   uint i = uint(b.y * bw + b.x) * 3u;

@@ -122,18 +122,50 @@ void main() {
       }
       const float here = best;
       vec2 bm = me;
-      for (int r = 1; r <= 3; ++r)
-        for (int k = 0; k < 8; ++k) {
+      // ZFG_DF_EDGE_SET: 0 radii 16/32/48 x 8 directions (24), 1 radius 32 x 8 (8), 2 radii 24/48 x the 4 axes (8), 3 radius 32 x the 4 axes (4)
+#ifndef ZFG_DF_EDGE_SET
+#define ZFG_DF_EDGE_SET 0
+#endif
+      const int nr = ZFG_DF_EDGE_SET == 0 ? 3 : ZFG_DF_EDGE_SET == 2 ? 2 : 1, nk = ZFG_DF_EDGE_SET >= 2 ? 4 : 8;
+#ifndef ZFG_DF_EDGE_SUPPORT
+#define ZFG_DF_EDGE_SUPPORT 6
+#endif
+#if ZFG_DF_EDGE_CAND >= 4
+      vec2 cv[24]; float cs[24]; int nc = 0;
+#endif
+      for (int r = 1; r <= nr; ++r)
+        for (int k = 0; k < nk; ++k) {
           vec2 dir = vec2(k == 0 ? 1.0 : k == 1 ? -1.0 : k >= 4 ? (k % 2 == 0 ? 0.7071 : -0.7071) : 0.0,
                           k == 2 ? 1.0 : k == 3 ? -1.0 : k >= 4 ? (k < 6 ? 0.7071 : -0.7071) : 0.0);
-          vec2 o = 16.0 * float(r) * dir;
+          float rad = ZFG_DF_EDGE_SET == 0 ? 16.0 * float(r) : ZFG_DF_EDGE_SET == 2 ? 24.0 * float(r) : 32.0;
+          vec2 o = rad * dir;
           vec2 mc = (1.0 - te) * full_flow_t(0, sc, px + o.x, py + o.y) - te * full_flow_t(1, sc, px + o.x, py + o.y);
+          if (length(mc - me) < 1.0) continue;   // the pixel's own motion again: nothing to test
           float sc5 = 0.0;
           for (int q = 0; q < 5; ++q) {
             vec2 d = q == 0 ? vec2(0.0) : vec2(q == 1 ? 2.0 : q == 2 ? -2.0 : 0.0, q == 3 ? 2.0 : q == 4 ? -2.0 : 0.0);
             sc5 += abs(dot(real_bil(0, px + d.x - te * mc.x, py + d.y - te * mc.y) - real_bil(1, px + d.x + (1.0 - te) * mc.x, py + d.y + (1.0 - te) * mc.y), Le));
           }
-#if ZFG_DF_EDGE_CAND >= 3
+#if ZFG_DF_EDGE_CAND >= 4
+          cv[nc] = mc; cs[nc] = sc5; ++nc;
+        }
+      // EDGE_CAND 4: a candidate passes the landing test of 3, or is the motion of the surroundings (support: at least ZFG_DF_EDGE_SUPPORT of
+      // the motions read agree with it within the landing test's tolerance). The ring's background vector fails the landing test inside the
+      // ring (the field there is the character's) but is most of what surrounds it; Katamari's stray debris vectors are neither.
+      for (int i = 0; i < nc; ++i) {
+        vec2 mc = cv[i];
+        if (cs[i] >= best) continue;
+        float tol = max(2.0, 0.1 * length(mc));
+        int sup = 0;
+        for (int j = 0; j < nc; ++j) sup += length(cv[j] - mc) < tol ? 1 : 0;
+        bool ok = sup >= ZFG_DF_EDGE_SUPPORT;
+        if (!ok) {
+          vec2 fac = full_flow_t(0, sc, px - te * mc.x, py - te * mc.y), fbc = full_flow_t(1, sc, px + (1.0 - te) * mc.x, py + (1.0 - te) * mc.y);
+          ok = min(length(fac - mc), length(fbc + mc)) < tol;
+        }
+        if (ok) { best = cs[i]; bm = mc; }
+      }
+#elif ZFG_DF_EDGE_CAND >= 3
           // EDGE_CAND 3: a candidate must also be the motion of what it lands on, on one side at least (the field at A's sample says mc, or
           // B's says -mc): a background vector carried in from 16-48 px lands on that background; a stray vector that only matches by
           // chance (Katamari's spinning debris) lands on something moving otherwise.
@@ -144,7 +176,9 @@ void main() {
 #else
           if (sc5 < best) { best = sc5; bm = mc; }
 #endif
+#if ZFG_DF_EDGE_CAND < 4
         }
+#endif
       if (best < 0.8 * here && bm != me) {
         pa = vec2(px, py) - te * bm;
         pb = vec2(px, py) + (1.0 - te) * bm;

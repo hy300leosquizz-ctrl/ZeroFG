@@ -88,6 +88,9 @@ void main() {
     }
     dis = 255.0 * abs(dot(ca - cb, vec3(0.299, 0.587, 0.114)));  // the doubt keeps the bilinear taps
 #if defined(ZFG_DF_EDGE_CAND) && ZFG_DF_EDGE_CAND > 0
+#ifndef ZFG_DF_EDGE_GATE
+#define ZFG_DF_EDGE_GATE 2.0
+#endif
     {
       // lab only (CMake ZEROFG_DF_EDGE_CAND, the bubble, 2026-12-09): next to a character the solved motion carries the character's own vector
       // 16-32 px into the background (street_turn: a 0.2 at 0-8 px, 0.6 at 16-24, ~1 past 48), so the ring around him moves with him. Here the
@@ -101,6 +104,17 @@ void main() {
       vec2 me = -2.0 * t0;
 #endif
       const vec3 Le = vec3(0.299, 0.587, 0.114);
+      // EDGE_CAND 2: only at a motion edge, where the motion 32 px away along an axis differs from the pixel's own by more than ZFG_DF_EDGE_GATE px.
+      bool edge = true;
+#if ZFG_DF_EDGE_CAND >= 2
+      edge = false;
+      for (int k = 0; k < 4; ++k) {
+        vec2 o = 32.0 * vec2(k == 0 ? 1.0 : k == 1 ? -1.0 : 0.0, k == 2 ? 1.0 : k == 3 ? -1.0 : 0.0);
+        vec2 mc = (1.0 - te) * full_flow_t(0, sc, px + o.x, py + o.y) - te * full_flow_t(1, sc, px + o.x, py + o.y);
+        edge = edge || length(mc - me) > ZFG_DF_EDGE_GATE;
+      }
+#endif
+      if (edge) {
       float best = 0.0;
       for (int k = 0; k < 5; ++k) {
         vec2 d = k == 0 ? vec2(0.0) : vec2(k == 1 ? 2.0 : k == 2 ? -2.0 : 0.0, k == 3 ? 2.0 : k == 4 ? -2.0 : 0.0);
@@ -134,6 +148,7 @@ void main() {
 #ifdef ZFG_PHASE
         mo = bm;
 #endif
+      }
       }
     }
 #endif

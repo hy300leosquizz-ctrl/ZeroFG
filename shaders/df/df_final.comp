@@ -133,7 +133,17 @@ void main() {
             vec2 d = q == 0 ? vec2(0.0) : vec2(q == 1 ? 2.0 : q == 2 ? -2.0 : 0.0, q == 3 ? 2.0 : q == 4 ? -2.0 : 0.0);
             sc5 += abs(dot(real_bil(0, px + d.x - te * mc.x, py + d.y - te * mc.y) - real_bil(1, px + d.x + (1.0 - te) * mc.x, py + d.y + (1.0 - te) * mc.y), Le));
           }
+#if ZFG_DF_EDGE_CAND >= 3
+          // EDGE_CAND 3: a candidate must also be the motion of what it lands on, on one side at least (the field at A's sample says mc, or
+          // B's says -mc): a background vector carried in from 16-48 px lands on that background; a stray vector that only matches by
+          // chance (Katamari's spinning debris) lands on something moving otherwise.
+          if (sc5 < best) {
+            vec2 fac = full_flow_t(0, sc, px - te * mc.x, py - te * mc.y), fbc = full_flow_t(1, sc, px + (1.0 - te) * mc.x, py + (1.0 - te) * mc.y);
+            if (min(length(fac - mc), length(fbc + mc)) < max(2.0, 0.1 * length(mc))) { best = sc5; bm = mc; }
+          }
+#else
           if (sc5 < best) { best = sc5; bm = mc; }
+#endif
         }
       if (best < 0.8 * here && bm != me) {
         pa = vec2(px, py) - te * bm;

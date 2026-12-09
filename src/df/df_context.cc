@@ -71,12 +71,15 @@ constexpr float kCleanLow = 0.30f, kCleanHigh = 0.70f;  // the doubt density ram
 #define ZFG_RC7_BASE_CLEAN 1
 #endif
 constexpr bool kBaseClean = ZFG_RC7_BASE_CLEAN != 0;
-// RZ+ HUD rule (2026-12-08, shaders/df/df_hudrule.comp): a fixed logistic rule per 4 x 4 cell, found with the HUD net as an instrument, that
-// blends the plain mean of the Reals over the picture where the screen agrees in place. Off by default until the owner has seen it in game.
-// It comes first (the owner, 2026-12-08: the HUD hold before the motion): its cells from the Reals before the search, and with
-// ZFG_DF_HUD_EXCLUDE (default on with the rule) the patch search and the camera's vote leave out what it will hold.
+// HUD S.H.I.E.L.D. (Synthetic-trained Hold Inference with Explicit Learned Decisions; the RZ+ HUD rule of 2026-12-08,
+// shaders/df/df_hudrule.comp): a fixed logistic rule per 4 x 4 cell, found with the HUD net as an instrument and fitted only on the
+// raycaster's random suites, that blends the plain mean of the Reals over the picture where the screen agrees in place. Built in, on by
+// default since the owner's in-game verdict (2026-12-09, DroidDeck: the button that the pan mangled comes out whole and never travels);
+// 0 is the lab's way back to the old per-pixel hold. It comes first (the owner, 2026-12-08: the HUD hold before the motion): its cells
+// from the Reals before the search, and with ZFG_DF_HUD_EXCLUDE (default on with the rule) the patch search and the camera's vote leave
+// out what it will hold.
 #ifndef ZFG_DF_HUD_RULE
-#define ZFG_DF_HUD_RULE 0
+#define ZFG_DF_HUD_RULE 1
 #endif
 constexpr bool kHudRule = ZFG_DF_HUD_RULE != 0;
 #ifndef ZFG_DF_HUD_EXCLUDE

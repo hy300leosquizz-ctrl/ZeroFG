@@ -76,7 +76,7 @@ constexpr bool kBaseClean = ZFG_RC7_BASE_CLEAN != 0;
 // It comes first (the owner, 2026-12-08: the HUD hold before the motion): its cells from the Reals before the search, and with
 // ZFG_DF_HUD_EXCLUDE (default on with the rule) the patch search and the camera's vote leave out what it will hold.
 #ifndef ZFG_DF_HUD_RULE
-#define ZFG_DF_HUD_RULE 0
+#define ZFG_DF_HUD_RULE 1
 #endif
 constexpr bool kHudRule = ZFG_DF_HUD_RULE != 0;
 #ifndef ZFG_DF_HUD_EXCLUDE

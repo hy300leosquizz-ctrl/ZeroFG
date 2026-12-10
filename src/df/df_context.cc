@@ -35,6 +35,9 @@
 #include "df_clean_t.h"
 #include "df_clist.h"
 #include "df_halo.h"
+#ifdef ZFG_DF_ALT_PASS
+#include "df_alt.h"
+#endif
 #include "df_cam.h"
 #include "df_cut.h"
 #include "df_dense.h"
@@ -149,7 +152,7 @@ struct Pass {
   uint32_t stride = 0;  // the passes that bind the Reals or the output: this many sets per frame context, one copy for each
 };
 
-enum class Stage : uint32_t { kCrop, kDown, kDownB, kUp, kPatch, kPatch1, kDense, kDense1, kFinal, kClean, kCList, kCut, kCam, kHalo, kCount };
+enum class Stage : uint32_t { kCrop, kDown, kDownB, kUp, kPatch, kPatch1, kDense, kDense1, kFinal, kClean, kCList, kCut, kCam, kHalo, kAlt, kCount };
 
 // The push block of every df pass (shaders/df/df_common.glsl).
 struct Push {
@@ -528,6 +531,10 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
     // 1.2.1: the halo disguise's decision per 4 x 4 block (v, applies), from df_halo to the cleanup.
     status = halo_.Create(vulkan_, dispatch_, (ProductOpts() & 512) != 0 ? VkDeviceSize(Groups(PictureW(), 4)) * Groups(PictureH(), 4) * 3 * 4 : 4, storage);
     if (status != Status::kSuccess) return status;
+#ifdef ZFG_DF_ALT_PASS
+    status = alt_.Create(vulkan_, dispatch_, VkDeviceSize(levels_[finest_].w) * levels_[finest_].h * 4 * 4, storage);
+    if (status != Status::kSuccess) return status;
+#endif
     // RZ+ HUD hold: one run of pairs per picture pixel, zeroed on the first record.
     status = hud_runs_.Create(vulkan_, dispatch_, product_ ? pixels * 4 : 4, storage);
     if (status != Status::kSuccess) return status;
@@ -682,7 +689,11 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
         MakePass(&passes_[uint32_t(Stage::kCList)], zerofg_df_clist_spv, sizeof(zerofg_df_clist_spv), DfBindings(false, true), 64, 1) &&
         MakePass(&passes_[uint32_t(Stage::kCut)], zerofg_df_cut_spv, sizeof(zerofg_df_cut_spv), DfBindings(false, true), 64, sets) &&
         MakePass(&passes_[uint32_t(Stage::kCam)], zerofg_df_cam_spv, sizeof(zerofg_df_cam_spv), DfBindings(false, true), 64, sets) &&
-        MakePass(&passes_[uint32_t(Stage::kHalo)], zerofg_df_halo_spv, sizeof(zerofg_df_halo_spv), DfBindings(false, true), 64, frame_contexts_);
+        MakePass(&passes_[uint32_t(Stage::kHalo)], zerofg_df_halo_spv, sizeof(zerofg_df_halo_spv), DfBindings(false, true), 64, frame_contexts_)
+#ifdef ZFG_DF_ALT_PASS
+        && MakePass(&passes_[uint32_t(Stage::kAlt)], zerofg_df_alt_spv, sizeof(zerofg_df_alt_spv), DfBindings(false), 64, 1)
+#endif
+        ;
     P(Stage::kCrop).stride = 2;
     P(Stage::kDown).stride = sets;
     if (retain_pyramid_) P(Stage::kDownB).stride = sets;
@@ -731,7 +742,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
   // level's) and level l's storage views. The internal images stay in GENERAL (written and sampled).
   void BindStaticDescriptors() {
     const VkImageLayout general = VK_IMAGE_LAYOUT_GENERAL;
-    for (Stage stage : {Stage::kDown, Stage::kDownB, Stage::kUp, Stage::kPatch, Stage::kPatch1, Stage::kDense, Stage::kDense1, Stage::kFinal, Stage::kClean, Stage::kCList, Stage::kCut, Stage::kCam, Stage::kHalo}) {
+    for (Stage stage : {Stage::kDown, Stage::kDownB, Stage::kUp, Stage::kPatch, Stage::kPatch1, Stage::kDense, Stage::kDense1, Stage::kFinal, Stage::kClean, Stage::kCList, Stage::kCut, Stage::kCam, Stage::kHalo, Stage::kAlt}) {
       const uint32_t per_copy = P(stage).stride ? P(stage).stride : uint32_t(P(stage).sets.size());
       for (uint32_t set = 0; set < uint32_t(P(stage).sets.size()); ++set) {
         for (uint32_t binding : {0u, 4u, 5u, 6u, 7u, 8u}) BindBuffer(stage, set, binding, dummy_);
@@ -763,6 +774,11 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
     // 1.2.1: the halo disguise's decisions, written by df_halo and read by the cleanup (binding 4, the lab's scratch).
     for (Stage stage : {Stage::kClean, Stage::kHalo})
       for (uint32_t set = 0; set < uint32_t(P(stage).sets.size()); ++set) BindBuffer(stage, set, 4, halo_);
+#ifdef ZFG_DF_ALT_PASS
+    // Lab EDGE_CAND 6: the background's alternative motion per flow texel, written by df_alt and read by the final pass (binding 4).
+    for (Stage stage : {Stage::kAlt, Stage::kFinal})
+      for (uint32_t set = 0; set < uint32_t(P(stage).sets.size()); ++set) BindBuffer(stage, set, 4, alt_);
+#endif
     for (Stage stage : {Stage::kCut, Stage::kCam, Stage::kPatch, Stage::kPatch1})
       for (uint32_t set = 0; set < uint32_t(P(stage).sets.size()); ++set) BindBuffer(stage, set, 25, clean_);
     // RZ+ HUD hold: each pixel's run of pairs (shaders/df/df_final.comp, acc[]); the dummy elsewhere.
@@ -963,6 +979,15 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
       Dispatch(cmd, Stage::kDense1, PyramidSet(uint32_t(l)), &dense, sizeof(dense), Groups(L.w, 8), Groups(L.h, 8));
       ComputeBarrier(cmd);
     }
+#ifdef ZFG_DF_ALT_PASS
+    {
+      const Level& F = levels_[finest_];
+      Push alt;
+      alt.a[0] = int32_t(F.w); alt.a[1] = int32_t(F.h); alt.a[2] = (1 << finest_) * int32_t(PictureW() / width_);
+      Dispatch(cmd, Stage::kAlt, 0, &alt, sizeof(alt), Groups(F.w, 8), Groups(F.h, 8));
+      ComputeBarrier(cmd);
+    }
+#endif
 
     have_last_ = true;
   }
@@ -1109,6 +1134,9 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
       image->Destroy(vulkan_, dispatch_);
     }
     for (OwnedBuffer* buffer : {&pyramid_, &flow_, &patch_flow_, &middle_, &dummy_, &clean_, &hud_runs_, &halo_, &rule_cells_}) buffer->Destroy(vulkan_, dispatch_);
+#ifdef ZFG_DF_ALT_PASS
+    alt_.Destroy(vulkan_, dispatch_);
+#endif
     if (sampler_ != VK_NULL_HANDLE) dispatch_.destroy_sampler(vulkan_.device, sampler_, vulkan_.allocator);
     sampler_ = VK_NULL_HANDLE;
   }
@@ -1149,6 +1177,9 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
 
   std::array<Pass, size_t(Stage::kCount)> passes_{};
   std::array<OwnedImage, kMaxLevels> pyr_a_, pyr_b_;  // the luma pyramid per level (level 0: a 1 x 1 stand-in)
+#ifdef ZFG_DF_ALT_PASS
+  OwnedBuffer alt_;                        // lab EDGE_CAND 6: the alternative motion per flow texel (F01, F10)
+#endif
   OwnedImage flow_image_[2];               // the finest solved flow per direction (RGBA16F: the flow, the guide luma)
   OwnedImage fallback_output_;             // the output when it cannot be written directly (then blitted)
   OwnedImage tight_[2];                    // cropped copies of A and B (allocated on first use)
@@ -1239,7 +1270,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
   void ProfEnd() {
     if (prof_pool_ == VK_NULL_HANDLE) return;
     static const char* const kNames[] = {"crop", "down", "downB", "up", "patch", "patch1", "dense", "dense1", "final", "clean",
-                                         "clist", "cut", "cam", "halo"};
+                                         "clist", "cut", "cam", "halo", "alt"};
     static_assert(sizeof(kNames) / sizeof(kNames[0]) == size_t(Stage::kCount));
     if (auto props2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
             vulkan_.get_instance_proc_addr(vulkan_.instance, "vkGetPhysicalDeviceProperties2"))) {

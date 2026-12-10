@@ -114,6 +114,12 @@ if(NOT ZEROFG_DF_EDGE_CAND STREQUAL "0")
   if(DEFINED ZEROFG_DF_EDGE_SET)
     list(APPEND _zerofg_flow_out "-DZFG_DF_EDGE_SET=${ZEROFG_DF_EDGE_SET}")
   endif()
+  if(DEFINED ZEROFG_DF_EDGE_RADII)
+    list(APPEND _zerofg_flow_out "-DZFG_DF_EDGE_RADII=${ZEROFG_DF_EDGE_RADII}")
+  endif()
+  if(ZEROFG_DF_EDGE_NOTEST)
+    list(APPEND _zerofg_flow_out "-DZFG_DF_EDGE_NOTEST=1")
+  endif()
   if(DEFINED ZEROFG_DF_EDGE_SUPPORT)
     list(APPEND _zerofg_flow_out "-DZFG_DF_EDGE_SUPPORT=${ZEROFG_DF_EDGE_SUPPORT}")
   endif()
@@ -123,6 +129,10 @@ if(NOT ZEROFG_DF_EDGE_CAND STREQUAL "0")
 endif()
 if(NOT ZEROFG_DF_FLOW_OUT STREQUAL "0")
   list(APPEND _zerofg_flow_out "-DZFG_DF_FLOW_OUT=${ZEROFG_DF_FLOW_OUT}")
+endif()
+# EDGE_CAND 6: the background's alternative motion once per flow texel (shaders/df/df_alt.comp, its own pass) for the final pass's test.
+if(ZEROFG_DF_EDGE_CAND STREQUAL "6")
+  zerofg_compile_shader_in(df df_common.glsl df_alt df_alt.comp zerofg_df_alt_spv ${_zerofg_flow_out})
 endif()
 zerofg_compile_shader_in(df df_common.glsl df_final df_final.comp zerofg_df_final_spv -DZFG_DF_IMAGE_OUT=1 ${_zerofg_flow_out})
 zerofg_compile_shader_in(df df_common.glsl df_final_phase df_final.comp zerofg_df_final_phase_spv -DZFG_DF_IMAGE_OUT=1 -DZFG_PHASE=1 ${_zerofg_flow_out})
@@ -171,6 +181,9 @@ add_library(zerofg STATIC
   ${_zerofg_shader_headers}
 )
 add_library(zerofg::zerofg ALIAS zerofg)
+if(ZEROFG_DF_EDGE_CAND STREQUAL "6")
+  target_compile_definitions(zerofg PRIVATE ZFG_DF_ALT_PASS=1)
+endif()
 
 target_include_directories(zerofg
   PUBLIC

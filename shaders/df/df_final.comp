@@ -104,13 +104,28 @@ void main() {
       vec2 me = -2.0 * t0;
 #endif
       const vec3 Le = vec3(0.299, 0.587, 0.114);
-#if ZFG_DF_EDGE_CAND == 5
+#if ZFG_DF_EDGE_CAND >= 5
       // EDGE_CAND 5, the two-candidate form (what a flow-resolution pass would hand the final pass): the motions 24 and 48 px away along the
       // four axes (flow reads only); the alternative is the one most of them agree with among those differing from the pixel's own by more
       // than ZFG_DF_EDGE_GATE (support >= ZFG_DF_EDGE_SUPPORT); then one image test, own vs alternative, over the plus of five taps.
       {
+#if ZFG_DF_EDGE_CAND == 6
+        // EDGE_CAND 6: the alternative comes from df_alt.comp (once per flow texel, vrs[4 i ..] = its F01, F10), read at the nearest texel.
+        int bs = 0; vec2 alt = me;
+        {
+          const ivec2 ti = clamp(ivec2(floor(vec2(px, py) / float(sc) + 0.5)), ivec2(0), ivec2(wf - 1, hf - 1));
+          const int i6 = ti.y * wf + ti.x;
+          if (vrs[4 * i6] < 1e29) {
+            alt = (1.0 - te) * vec2(vrs[4 * i6], vrs[4 * i6 + 1]) - te * vec2(vrs[4 * i6 + 2], vrs[4 * i6 + 3]);
+            bs = length(alt - me) > ZFG_DF_EDGE_GATE ? ZFG_DF_EDGE_SUPPORT : 0;
+          }
+        }
+#else
+#ifndef ZFG_DF_EDGE_RADII
+#define ZFG_DF_EDGE_RADII 2
+#endif
         vec2 cv5[8]; int n5 = 0;
-        for (int r = 1; r <= 2; ++r)
+        for (int r = 1; r <= ZFG_DF_EDGE_RADII; ++r)
           for (int k = 0; k < 4; ++k) {
             vec2 o = 24.0 * float(r) * vec2(k == 0 ? 1.0 : k == 1 ? -1.0 : 0.0, k == 2 ? 1.0 : k == 3 ? -1.0 : 0.0);
             vec2 mc = (1.0 - te) * full_flow_t(0, sc, px + o.x, py + o.y) - te * full_flow_t(1, sc, px + o.x, py + o.y);
@@ -123,7 +138,12 @@ void main() {
           for (int j = 0; j < n5; ++j) sup += length(cv5[j] - cv5[i]) < tol ? 1 : 0;
           if (sup > bs) { bs = sup; alt = cv5[i]; }
         }
+#endif
+#ifdef ZFG_DF_EDGE_NOTEST
+        if (bs >= ZFG_DF_EDGE_SUPPORT && alt.x > 1e9) {   // cost probe: the alternative is found, the image test never runs
+#else
         if (bs >= ZFG_DF_EDGE_SUPPORT) {
+#endif
           float here5 = 0.0, alt5 = 0.0;
           for (int q = 0; q < 5; ++q) {
             vec2 d = q == 0 ? vec2(0.0) : vec2(q == 1 ? 2.0 : q == 2 ? -2.0 : 0.0, q == 3 ? 2.0 : q == 4 ? -2.0 : 0.0);

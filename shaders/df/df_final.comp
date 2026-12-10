@@ -283,7 +283,29 @@ void main() {
             here5 += abs(dot(real_bil(0, px + d.x - te * me.x, py + d.y - te * me.y) - real_bil(1, px + d.x + (1.0 - te) * me.x, py + d.y + (1.0 - te) * me.y), Le));
             alt5 += abs(dot(real_bil(0, px + d.x - te * alt.x, py + d.y - te * alt.y) - real_bil(1, px + d.x + (1.0 - te) * alt.x, py + d.y + (1.0 - te) * alt.y), Le));
           }
-          if (alt5 < 0.8 * here5) {
+#ifndef ZFG_DF_EDGE_RATIO
+#define ZFG_DF_EDGE_RATIO 0.8
+#endif
+#ifdef ZFG_DF_EDGE_CONFIRM
+          // EDGE_CONFIRM (2026-12-10, the fireflies): a pixel decided alone by the image test speckles on flat character texture (the
+          // background's motion matches hair by chance and the switched pixel reads the background beside it). The alternative must also be
+          // confirmed by the solved motion at one of its two ends (the flow there agrees with it within EDGE_CONFIRM px + a tenth of its
+          // length); on the character both ends land on the character, whose flow is its own, and the switch is undone.
+          if (alt5 < ZFG_DF_EDGE_RATIO * here5) {
+            const vec2 qa = vec2(px, py) - te * alt, qb = vec2(px, py) + (1.0 - te) * alt;
+            const vec3 ka = real_bil(0, qa.x, qa.y), kb = real_bil(1, qb.x, qb.y);
+            const vec2 ga = full_flow_g(0, sc, qa.x, qa.y, dot(ka, kLuma)), gb = full_flow_g(1, sc, qb.x, qb.y, dot(kb, kLuma));
+            const float xa = length(ga - alt), xb = length(gb + alt);
+            if (min(xa, xb) < ZFG_DF_EDGE_CONFIRM + 0.1 * length(alt)) {
+              pa = qa; pb = qb; ca = ka; cb = kb; fa = ga; fb = gb; ea = xa; eb = xb;
+              dis = 255.0 * abs(dot(ca - cb, Le));
+#ifdef ZFG_PHASE
+              mo = alt;
+#endif
+            }
+          }
+#else
+          if (alt5 < ZFG_DF_EDGE_RATIO * here5) {
             pa = vec2(px, py) - te * alt;
             pb = vec2(px, py) + (1.0 - te) * alt;
             ca = real_bil(0, pa.x, pa.y);
@@ -305,6 +327,7 @@ void main() {
             mo = alt;
 #endif
           }
+#endif
         }
       }
 #else

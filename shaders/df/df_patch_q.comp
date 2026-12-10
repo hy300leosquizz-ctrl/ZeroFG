@@ -98,7 +98,14 @@ void main() {
 #ifndef ZFG_DF_PROP_R
 #define ZFG_DF_PROP_R 12.0
 #endif
-  if (pc.p.x != 0.0 || pc.p.y != 0.0 || cam || (ZFG_DF_PROP > 0 && pc.p.w > 0.0)) {
+#ifndef ZFG_DF_PROP_MINREL
+#define ZFG_DF_PROP_MINREL 0.0   // the levels it runs on, by size over the finest's (1 the finest, 0.5 the next, ...)
+#endif
+#ifndef ZFG_DF_PROP_MAXREL
+#define ZFG_DF_PROP_MAXREL 2.0
+#endif
+  const bool prop = ZFG_DF_PROP > 0 && pc.p.w > 0.0 && pc.p.z >= ZFG_DF_PROP_MINREL && pc.p.z <= ZFG_DF_PROP_MAXREL;
+  if (pc.p.x != 0.0 || pc.p.y != 0.0 || cam || prop) {
     float best = start_cost(i1b, bx, by, u0, T, W) * pc.p.w;
     vec2 pick = u0;
     if (cam) {
@@ -114,6 +121,7 @@ void main() {
       best = c < best ? c : best;
     }
 #if ZFG_DF_PROP > 0
+    if (prop)
     // Lab (2026-12-09, the bubble): propagation. The level's flow ZFG_DF_PROP_R (and twice that) level pixels away competes as a start:
     // next to a character the camera follows, the field inherited from the coarse levels carries the character's motion some 32 picture
     // pixels into the background, and a patch there (little texture of its own) cannot walk out of it; the background's own motion a few

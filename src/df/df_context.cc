@@ -962,6 +962,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
         patch.p[2] = float(L.w) / float(levels_[finest_].w);
         patch.p[3] = kStartShare;
       } else if (product_) {
+        patch.p[2] = float(L.w) / float(levels_[finest_].w);   // read only by the lab's propagation (ZFG_DF_PROP_MINREL / MAXREL)
         patch.p[3] = kStartShare;   // RZ+: the camera is the only other start on this level
       }
       // RZ+: the camera's shift (in the coarsest level's pixels) only above the three finest levels: on them a wall the camera explains

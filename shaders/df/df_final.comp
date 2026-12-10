@@ -585,6 +585,11 @@ void main() {
     bw = (wa * ca + wb * cb) / (wa + wb);
   }
 #endif
+#if defined(ZFG_DF_SIDE_CF) && ZFG_DF_SIDE_CF == 1
+  bw = ca;   // lab only (CMake ZEROFG_DF_SIDE_CF): the side oracle's A arm
+#elif defined(ZFG_DF_SIDE_CF) && ZFG_DF_SIDE_CF == 2
+  bw = cb;   // its B arm
+#endif
   int i = y * W + x;
   uint wsum = (DF_OPTS & 512) != 0 ? acc[i * 4 + 3] : 0u;   // bit 9: there are splats, else the backward form alone
   vec3 sp = bw;

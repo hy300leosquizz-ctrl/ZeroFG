@@ -182,6 +182,11 @@ endif()
 if(NOT ZEROFG_DF_FLOW_OUT STREQUAL "0")
   list(APPEND _zerofg_flow_out "-DZFG_DF_FLOW_OUT=${ZEROFG_DF_FLOW_OUT}")
 endif()
+# Lab (2026-12-10, the disocclusion strip): ZEROFG_DF_SIDE_CF 1 the final pass's blend is A's warped sample alone, 2 B's alone (splats
+# and the cleanup unchanged): the arms of a side oracle by true visibility on the synthetic scenes.
+if(DEFINED ZEROFG_DF_SIDE_CF)
+  list(APPEND _zerofg_flow_out "-DZFG_DF_SIDE_CF=${ZEROFG_DF_SIDE_CF}")
+endif()
 # EDGE_CAND 6: the background's alternative motion once per flow texel (shaders/df/df_alt.comp, its own pass) for the final pass's test.
 if(ZEROFG_DF_EDGE_CAND STREQUAL "6")
   zerofg_compile_shader_in(df df_common.glsl df_alt df_alt.comp zerofg_df_alt_spv ${_zerofg_flow_out})

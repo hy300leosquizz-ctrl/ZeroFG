@@ -102,6 +102,7 @@ void main() {
   float px = float(x), py = float(y);
   vec2 pa, pb;
   float ea, eb, dis;
+  float ea_ag = 0.0, eb_ag = 0.0;   // lab ZFG_DF_OCC: each side's agreement with the claimed motion (the occluder's own loop closes)
   vec3 ca, cb;
   vec3 here_ab[2] = vec3[2](vec3(0.0), vec3(0.0));   // A and B in place when the HUD hold fetched them: the rule's blend reuses them
   bool have_here = false;
@@ -141,6 +142,15 @@ void main() {
       eb = length(fb + full_flow_t(0, sc, pb.x + fb.x, pb.y + fb.y));
     }
     dis = 255.0 * abs(dot(ca - cb, vec3(0.299, 0.587, 0.114)));  // the doubt keeps the bilinear taps
+#ifdef ZFG_DF_OCC
+#ifdef ZFG_PHASE
+    ea_ag = length(fa - mo);
+    eb_ag = length(fb + mo);
+#else
+    ea_ag = length(fa + 2.0 * t0);
+    eb_ag = length(fb - 2.0 * t0);
+#endif
+#endif
 #if defined(ZFG_DF_EDGE_CAND) && ZFG_DF_EDGE_CAND > 0
 #ifndef ZFG_DF_EDGE_GATE
 #define ZFG_DF_EDGE_GATE 2.0
@@ -445,6 +455,25 @@ void main() {
   vec3 bw = mix(ca, cb, pc.p.w);
 #else
   vec3 bw = 0.5 * (ca + cb);
+#endif
+#ifdef ZFG_DF_OCC
+  // Lab (2026-12-09, after the propagation fixed the bubble at the source): the disocclusion strip. Each warp weighted by time and by its
+  // loop error, g(e) = exp(-e^2 / S^2) + FLOOR: where both sides agree the time blend stays; where one side landed on the occluder its
+  // error is large and the other side dominates; where both doubt, the blend falls back to time (LSFG's soft average, not a hard pick).
+  // F0 dropped this weighting while the field leaked the character's motion 32 px out (both errors large, 50/50 by accident).
+#ifndef ZFG_DF_OCC_FLOOR
+#define ZFG_DF_OCC_FLOOR 0.05
+#endif
+  {
+#ifdef ZFG_PHASE
+    const float tb = pc.p.w;
+#else
+    const float tb = 0.5;
+#endif
+    const float s2 = float(ZFG_DF_OCC) * float(ZFG_DF_OCC);
+    const float wa = (1.0 - tb) * (exp(-ea_ag * ea_ag / s2) + ZFG_DF_OCC_FLOOR), wb = tb * (exp(-eb_ag * eb_ag / s2) + ZFG_DF_OCC_FLOOR);
+    bw = (wa * ca + wb * cb) / (wa + wb);
+  }
 #endif
   int i = y * W + x;
   uint wsum = (DF_OPTS & 512) != 0 ? acc[i * 4 + 3] : 0u;   // bit 9: there are splats, else the backward form alone

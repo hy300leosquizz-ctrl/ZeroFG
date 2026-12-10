@@ -30,6 +30,53 @@ void main() {
   if (tx >= fw || ty >= fh) return;
   const float px = float(sc) * (float(ZFG_DF_ALT_STEP * tx) + 0.5 * float(ZFG_DF_ALT_STEP - 1)), py = float(sc) * (float(ZFG_DF_ALT_STEP * ty) + 0.5 * float(ZFG_DF_ALT_STEP - 1));
   const vec2 me = 0.5 * (full_flow_t(0, sc, px, py) - full_flow_t(1, sc, px, py));
+  const int i = ty * fw + tx;
+#if defined(ZFG_DF_ALT_SLIM) && ZFG_DF_ALT_SLIM > 0
+  // Slim: no dynamic indexing (the arrays of the loop below spill to memory on the Adreno); every slot is read with constant indices and
+  // a candidate that fails the gate has weight 0. SLIM 2: the far ring (48 px) is read only where the near one (24 px) already differs.
+  vec2 c0[8], c1[8], cm[8];
+  float ok[8];
+  for (int k = 0; k < 4; ++k) {
+    const vec2 o = 24.0 * vec2(k == 0 ? 1.0 : k == 1 ? -1.0 : 0.0, k == 2 ? 1.0 : k == 3 ? -1.0 : 0.0);
+    c0[k] = full_flow_t(0, sc, px + o.x, py + o.y);
+    c1[k] = full_flow_t(1, sc, px + o.x, py + o.y);
+    cm[k] = 0.5 * (c0[k] - c1[k]);
+    ok[k] = length(cm[k] - me) > ZFG_DF_EDGE_GATE ? 1.0 : 0.0;
+  }
+#if ZFG_DF_ALT_SLIM >= 2
+  if (ok[0] + ok[1] + ok[2] + ok[3] == 0.0) {
+    vrs[4 * i] = 1e30;
+    return;
+  }
+#endif
+  for (int k = 0; k < 4; ++k) {
+    const vec2 o = 48.0 * vec2(k == 0 ? 1.0 : k == 1 ? -1.0 : 0.0, k == 2 ? 1.0 : k == 3 ? -1.0 : 0.0);
+    c0[4 + k] = full_flow_t(0, sc, px + o.x, py + o.y);
+    c1[4 + k] = full_flow_t(1, sc, px + o.x, py + o.y);
+    cm[4 + k] = 0.5 * (c0[4 + k] - c1[4 + k]);
+    ok[4 + k] = length(cm[4 + k] - me) > ZFG_DF_EDGE_GATE ? 1.0 : 0.0;
+  }
+  float bs = 0.0;
+  vec2 b0 = vec2(0.0), b1 = vec2(0.0);
+  for (int a = 0; a < 8; ++a) {
+    const float tol = max(2.0, 0.1 * length(cm[a]));
+    float sup = 0.0;
+    for (int b = 0; b < 8; ++b) sup += length(cm[b] - cm[a]) < tol ? ok[b] : 0.0;
+    sup *= ok[a];
+    const bool win = sup > bs;
+    bs = win ? sup : bs;
+    b0 = win ? c0[a] : b0;
+    b1 = win ? c1[a] : b1;
+  }
+  if (bs >= float(ZFG_DF_EDGE_SUPPORT)) {
+    vrs[4 * i] = b0.x;
+    vrs[4 * i + 1] = b0.y;
+    vrs[4 * i + 2] = b1.x;
+    vrs[4 * i + 3] = b1.y;
+  } else {
+    vrs[4 * i] = 1e30;
+  }
+#else
   vec2 c0[8], c1[8], cm[8];
   int n = 0;
   for (int r = 1; r <= ZFG_DF_EDGE_RADII; ++r)
@@ -54,7 +101,6 @@ void main() {
       bi = i;
     }
   }
-  const int i = ty * fw + tx;
   if (bs >= ZFG_DF_EDGE_SUPPORT) {
     vrs[4 * i] = c0[bi].x;
     vrs[4 * i + 1] = c0[bi].y;
@@ -63,4 +109,5 @@ void main() {
   } else {
     vrs[4 * i] = 1e30;
   }
+#endif
 }

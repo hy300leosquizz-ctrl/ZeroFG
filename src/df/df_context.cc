@@ -987,6 +987,16 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
       }
       Dispatch(cmd, Stage::kDense, PyramidSet(uint32_t(l)), &dense, sizeof(dense), Groups(L.w, 8), Groups(L.h, 8));
       Dispatch(cmd, Stage::kDense1, PyramidSet(uint32_t(l)), &dense, sizeof(dense), Groups(L.w, 8), Groups(L.h, 8));
+#if defined(ZFG_DF_ALT_PASS) && defined(ZFG_DF_ALT_PATCH)
+      // Lab ALT_PATCH: the alternative motions from the finest patch flows, beside the dense passes (no barrier of its own).
+      if (l == int(finest_) && product_) {
+        Push alt;
+        const uint32_t gw = Groups(L.w, ZFG_DF_ALT_STEP), gh = Groups(L.h, ZFG_DF_ALT_STEP);
+        alt.a[0] = int32_t(gw); alt.a[1] = int32_t(gh); alt.a[2] = (1 << finest_) * int32_t(PictureW() / width_);
+        alt.b[0] = int32_t(L.nx); alt.b[1] = int32_t(L.ny);
+        Dispatch(cmd, Stage::kAlt, 0, &alt, sizeof(alt), Groups(gw, 8), Groups(gh, 8));
+      }
+#endif
       ComputeBarrier(cmd);
     }
 
@@ -1029,7 +1039,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
       cut.a[0] = int32_t(levels_[level].w); cut.a[1] = int32_t(levels_[level].h);
       cut.b[0] = kCutCorrelation;
       Dispatch(cmd, Stage::kCut, PyramidSet(level), &cut, sizeof(cut), Groups(levels_[level].w, 8), Groups(levels_[level].h, 8));
-#ifdef ZFG_DF_ALT_PASS
+#if defined(ZFG_DF_ALT_PASS) && !defined(ZFG_DF_ALT_PATCH)
       // Lab EDGE_CAND 6: the alternative motions beside the cut's first dispatch (both read only the pair's flow and pyramid), sharing its
       // barrier: a pass of its own cost its barrier (~0.13 ms on the 840) more than its work. Once per pair.
       if (first) {

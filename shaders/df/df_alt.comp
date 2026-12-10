@@ -24,6 +24,18 @@ layout(local_size_x = 8, local_size_y = 8) in;
 #define ZFG_DF_EDGE_RADII 2
 #endif
 
+#ifdef ZFG_DF_ALT_PATCH
+// ALT_PATCH: read the finest level's patch flows (pflow, both directions, before the densification) instead of the solved field, so the
+// pass runs beside the finest dense passes with no barrier of its own and its latency hides in their work. pc.b = (patches x, patches y).
+// Patch i covers level pixels [4 i, 4 i + 8): the nearest centre is i = round((q - 4) / 4).
+vec2 alt_flow(int d, int sc, float x, float y) {
+  const ivec2 n = ivec2(pc.b.x, pc.b.y);
+  const ivec2 ij = clamp(ivec2(floor((vec2(x, y) / float(sc) - 4.0) / 4.0 + 0.5)), ivec2(0), n - 1);
+  return float(sc) * pflow[d * n.x * n.y + ij.y * n.x + ij.x];
+}
+#define full_flow_t alt_flow
+#endif
+
 void main() {
   const int tx = int(gl_GlobalInvocationID.x), ty = int(gl_GlobalInvocationID.y);
   const int fw = pc.a.x, fh = pc.a.y, sc = max(1, pc.a.z);

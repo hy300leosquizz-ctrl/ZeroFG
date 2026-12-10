@@ -1,5 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_ballot : enable
 // df: the middle picture before the cleanup. The backward form (the midpoint flow from both directions, F_t0 = (F10 - F01) / 4, the A and B samples
 // weighted by their forward-backward loop errors) fills where the splats are thin; elsewhere the normalised splat. Also the doubt indicator: the two
 // warps disagree in luma by more than pc.p.y, or neither side closes its loop within pc.p.z px.
@@ -80,9 +82,59 @@ void elect_group_alt() {
 }
 #endif
 
+#if ZFG_DF_EDGE_CAND == 8
+// EDGE_CAND 8: EDGE_CAND 7 without shared memory or barriers (7 cost +0.71 ms on the 840): a subgroup never spans two workgroups, so lanes
+// 0-8 of each subgroup read the eight neighbours and the centre of their 8 x 8 group, and every lane takes them by constant-index broadcasts
+// and elects on its own (the same decision on every lane). Runs before any return (uniform control flow).
+#ifndef ZFG_DF_EDGE_GATE
+#define ZFG_DF_EDGE_GATE 4.0
+#endif
+#ifndef ZFG_DF_EDGE_SUPPORT
+#define ZFG_DF_EDGE_SUPPORT 2
+#endif
+vec4 elect_subgroup_alt() {
+  const uint li = gl_SubgroupInvocationID;
+  const int sc = pc.a.w;
+  const vec2 gc = vec2(gl_WorkGroupID.xy) * 8.0 + 3.5;
+  vec4 mine = vec4(0.0);
+  if (li < 9u) {
+    vec2 o = vec2(0.0);
+    if (li < 8u) {
+      const int k = int(li) % 4;
+      o = 24.0 * float(int(li) / 4 + 1) * vec2(k == 0 ? 1.0 : k == 1 ? -1.0 : 0.0, k == 2 ? 1.0 : k == 3 ? -1.0 : 0.0);
+    }
+    mine = vec4(full_flow_t(0, sc, gc.x + o.x, gc.y + o.y), full_flow_t(1, sc, gc.x + o.x, gc.y + o.y));
+  }
+  vec4 c[8];
+  vec2 cm[8];
+  float ok[8];
+  const vec4 ownc = subgroupBroadcast(mine, 8u);
+  const vec2 own = 0.5 * (ownc.xy - ownc.zw);
+  for (uint k = 0u; k < 8u; ++k) {
+    c[k] = subgroupBroadcast(mine, k);
+    cm[k] = 0.5 * (c[k].xy - c[k].zw);
+    ok[k] = length(cm[k] - own) > ZFG_DF_EDGE_GATE ? 1.0 : 0.0;
+  }
+  float bs = 0.0;
+  vec4 best = vec4(1e30);
+  for (int a = 0; a < 8; ++a) {
+    const float tol = max(2.0, 0.1 * length(cm[a]));
+    float sup = 0.0;
+    for (int b = 0; b < 8; ++b) sup += length(cm[b] - cm[a]) < tol ? ok[b] : 0.0;
+    sup *= ok[a];
+    const bool win = sup > bs;
+    bs = win ? sup : bs;
+    best = win ? c[a] : best;
+  }
+  return bs >= float(ZFG_DF_EDGE_SUPPORT) ? best : vec4(1e30);
+}
+#endif
+
 void main() {
 #if ZFG_DF_EDGE_CAND == 7
   elect_group_alt();
+#elif ZFG_DF_EDGE_CAND == 8
+  const vec4 s_alt = elect_subgroup_alt();
 #endif
   int x = int(gl_GlobalInvocationID.x), y = int(gl_GlobalInvocationID.y);
   int W = pc.a.x, H = pc.a.y;
@@ -173,7 +225,7 @@ void main() {
       // four axes (flow reads only); the alternative is the one most of them agree with among those differing from the pixel's own by more
       // than ZFG_DF_EDGE_GATE (support >= ZFG_DF_EDGE_SUPPORT); then one image test, own vs alternative, over the plus of five taps.
       {
-#if ZFG_DF_EDGE_CAND == 7
+#if ZFG_DF_EDGE_CAND == 7 || ZFG_DF_EDGE_CAND == 8
         int bs = 0; vec2 alt = me;
         if (s_alt.x < 1e29) {
           alt = (1.0 - te) * s_alt.xy - te * s_alt.zw;
@@ -213,14 +265,21 @@ void main() {
           if (sup > bs) { bs = sup; alt = cv5[i]; }
         }
 #endif
+#ifndef ZFG_DF_EDGE_DIS
+#define ZFG_DF_EDGE_DIS 0.0   // the test runs only where the own motion's A/B luma disagreement exceeds this (0..255): a matching pixel keeps it
+#endif
 #ifdef ZFG_DF_EDGE_NOTEST
         if (bs >= ZFG_DF_EDGE_SUPPORT && alt.x > 1e9) {   // cost probe: the alternative is found, the image test never runs
 #else
-        if (bs >= ZFG_DF_EDGE_SUPPORT) {
+        if (bs >= ZFG_DF_EDGE_SUPPORT && dis > ZFG_DF_EDGE_DIS) {
 #endif
-          float here5 = 0.0, alt5 = 0.0;
-          for (int q = 0; q < 5; ++q) {
-            vec2 d = q == 0 ? vec2(0.0) : vec2(q == 1 ? 2.0 : q == 2 ? -2.0 : 0.0, q == 3 ? 2.0 : q == 4 ? -2.0 : 0.0);
+#ifndef ZFG_DF_EDGE_TAPS
+#define ZFG_DF_EDGE_TAPS 5   // the test's plus: 5 taps, 3 (the centre and +-2 px in x) or 1 (the centre); fewer reads in the final pass
+#endif
+          // The own motion's centre tap is the pixel's own disagreement (dis, at pa / pb): no reads for it.
+          float here5 = dis / 255.0, alt5 = abs(dot(real_bil(0, px - te * alt.x, py - te * alt.y) - real_bil(1, px + (1.0 - te) * alt.x, py + (1.0 - te) * alt.y), Le));
+          for (int q = 1; q < ZFG_DF_EDGE_TAPS; ++q) {
+            vec2 d = vec2(q == 1 ? 2.0 : q == 2 ? -2.0 : 0.0, q == 3 ? 2.0 : q == 4 ? -2.0 : 0.0);
             here5 += abs(dot(real_bil(0, px + d.x - te * me.x, py + d.y - te * me.y) - real_bil(1, px + d.x + (1.0 - te) * me.x, py + d.y + (1.0 - te) * me.y), Le));
             alt5 += abs(dot(real_bil(0, px + d.x - te * alt.x, py + d.y - te * alt.y) - real_bil(1, px + d.x + (1.0 - te) * alt.x, py + d.y + (1.0 - te) * alt.y), Le));
           }
@@ -229,10 +288,18 @@ void main() {
             pb = vec2(px, py) + (1.0 - te) * alt;
             ca = real_bil(0, pa.x, pa.y);
             cb = real_bil(1, pb.x, pb.y);
+#ifdef ZFG_DF_EDGE_NOFLOW
+            // the alternative is the surroundings' agreed motion: taken as consistent on both sides (no flow reads)
+            fa = alt;
+            fb = -alt;
+            ea = 0.0;
+            eb = 0.0;
+#else
             fa = full_flow_g(0, sc, pa.x, pa.y, dot(ca, kLuma));
             fb = full_flow_g(1, sc, pb.x, pb.y, dot(cb, kLuma));
             ea = length(fa - alt);
             eb = length(fb + alt);
+#endif
             dis = 255.0 * abs(dot(ca - cb, Le));
 #ifdef ZFG_PHASE
             mo = alt;

@@ -6,7 +6,8 @@
 // motions 24 and 48 px away along the four axes (flow reads only) that differ from the texel's own by more than ZFG_DF_EDGE_GATE; the one
 // most of them agree with (within max(2 px, 10 %)) when at least ZFG_DF_EDGE_SUPPORT do. Writes vrs[4 i ..] = (its F01, its F10), or 1e30
 // in vrs[4 i] when there is none; the final pass blends the pair at its own phase and keeps it where it beats the pixel's own motion on A/B.
-// pc.a = (the flow's width, height, the flow's scale on the picture, 0).
+// pc.a = (the decisions' grid width, height (the flow's / ZFG_DF_ALT_STEP, rounded up), the flow's scale on the picture, 0); a decision is taken
+// at the centre of its ZFG_DF_ALT_STEP x ZFG_DF_ALT_STEP texels.
 #include "df_common.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -16,6 +17,9 @@ layout(local_size_x = 8, local_size_y = 8) in;
 #ifndef ZFG_DF_EDGE_SUPPORT
 #define ZFG_DF_EDGE_SUPPORT 2
 #endif
+#ifndef ZFG_DF_ALT_STEP
+#define ZFG_DF_ALT_STEP 1   // flow texels per side of one decision (the neighbours read are 24 and 48 px away: a decision per texel is finer than needed)
+#endif
 #ifndef ZFG_DF_EDGE_RADII
 #define ZFG_DF_EDGE_RADII 2
 #endif
@@ -24,7 +28,7 @@ void main() {
   const int tx = int(gl_GlobalInvocationID.x), ty = int(gl_GlobalInvocationID.y);
   const int fw = pc.a.x, fh = pc.a.y, sc = max(1, pc.a.z);
   if (tx >= fw || ty >= fh) return;
-  const float px = float(sc * tx), py = float(sc * ty);
+  const float px = float(sc) * (float(ZFG_DF_ALT_STEP * tx) + 0.5 * float(ZFG_DF_ALT_STEP - 1)), py = float(sc) * (float(ZFG_DF_ALT_STEP * ty) + 0.5 * float(ZFG_DF_ALT_STEP - 1));
   const vec2 me = 0.5 * (full_flow_t(0, sc, px, py) - full_flow_t(1, sc, px, py));
   vec2 c0[8], c1[8], cm[8];
   int n = 0;

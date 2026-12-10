@@ -29,7 +29,61 @@ float sym_sad5(vec2 t, float x, float y) {
   return 255.0 * s;
 }
 
+#if ZFG_DF_EDGE_CAND == 7
+// EDGE_CAND 7: df_alt's election inside the final pass, once per 8 x 8 workgroup (a separate pass cost a dispatch and a barrier, ~0.13 ms on
+// the 840, more than its work): lanes 0-7 read the eight neighbours' F01/F10 at 24 and 48 px from the group's centre, lane 8 its own; lane 0
+// elects; every lane reads the result. Runs before any return (barrier in uniform control flow).
+#ifndef ZFG_DF_EDGE_GATE
+#define ZFG_DF_EDGE_GATE 4.0
+#endif
+#ifndef ZFG_DF_EDGE_SUPPORT
+#define ZFG_DF_EDGE_SUPPORT 2
+#endif
+shared vec2 s_c0[9], s_c1[9];
+shared vec4 s_alt;
+void elect_group_alt() {
+  const uint li = gl_LocalInvocationIndex;
+  const int sc = pc.a.w;
+  const vec2 gc = vec2(gl_WorkGroupID.xy) * 8.0 + 3.5;
+  if (li < 9u) {
+    vec2 o = vec2(0.0);
+    if (li < 8u) {
+      const int k = int(li) % 4;
+      o = 24.0 * float(int(li) / 4 + 1) * vec2(k == 0 ? 1.0 : k == 1 ? -1.0 : 0.0, k == 2 ? 1.0 : k == 3 ? -1.0 : 0.0);
+    }
+    s_c0[li] = full_flow_t(0, sc, gc.x + o.x, gc.y + o.y);
+    s_c1[li] = full_flow_t(1, sc, gc.x + o.x, gc.y + o.y);
+  }
+  barrier();
+  if (li == 0u) {
+    const vec2 own = 0.5 * (s_c0[8] - s_c1[8]);
+    vec2 cm[8];
+    bool ok[8];
+    for (int i = 0; i < 8; ++i) {
+      cm[i] = 0.5 * (s_c0[i] - s_c1[i]);
+      ok[i] = length(cm[i] - own) > ZFG_DF_EDGE_GATE;
+    }
+    int bs = 0, bi = 0;
+    for (int i = 0; i < 8; ++i) {
+      if (!ok[i]) continue;
+      const float tol = max(2.0, 0.1 * length(cm[i]));
+      int sup = 0;
+      for (int j = 0; j < 8; ++j) sup += ok[j] && length(cm[j] - cm[i]) < tol ? 1 : 0;
+      if (sup > bs) {
+        bs = sup;
+        bi = i;
+      }
+    }
+    s_alt = bs >= ZFG_DF_EDGE_SUPPORT ? vec4(s_c0[bi], s_c1[bi]) : vec4(1e30);
+  }
+  barrier();
+}
+#endif
+
 void main() {
+#if ZFG_DF_EDGE_CAND == 7
+  elect_group_alt();
+#endif
   int x = int(gl_GlobalInvocationID.x), y = int(gl_GlobalInvocationID.y);
   int W = pc.a.x, H = pc.a.y;
   if (x >= W || y >= H) return;
@@ -109,12 +163,22 @@ void main() {
       // four axes (flow reads only); the alternative is the one most of them agree with among those differing from the pixel's own by more
       // than ZFG_DF_EDGE_GATE (support >= ZFG_DF_EDGE_SUPPORT); then one image test, own vs alternative, over the plus of five taps.
       {
-#if ZFG_DF_EDGE_CAND == 6
+#if ZFG_DF_EDGE_CAND == 7
+        int bs = 0; vec2 alt = me;
+        if (s_alt.x < 1e29) {
+          alt = (1.0 - te) * s_alt.xy - te * s_alt.zw;
+          bs = length(alt - me) > ZFG_DF_EDGE_GATE ? ZFG_DF_EDGE_SUPPORT : 0;
+        }
+#elif ZFG_DF_EDGE_CAND == 6
         // EDGE_CAND 6: the alternative comes from df_alt.comp (once per flow texel, vrs[4 i ..] = its F01, F10), read at the nearest texel.
         int bs = 0; vec2 alt = me;
         {
-          const ivec2 ti = clamp(ivec2(floor(vec2(px, py) / float(sc) + 0.5)), ivec2(0), ivec2(wf - 1, hf - 1));
-          const int i6 = ti.y * wf + ti.x;
+#ifndef ZFG_DF_ALT_STEP
+#define ZFG_DF_ALT_STEP 1
+#endif
+          const ivec2 gn = (ivec2(wf, hf) + ZFG_DF_ALT_STEP - 1) / ZFG_DF_ALT_STEP;
+          const ivec2 ti = clamp(ivec2(floor((vec2(px, py) / float(sc) + 0.5) / float(ZFG_DF_ALT_STEP))), ivec2(0), gn - 1);
+          const int i6 = ti.y * gn.x + ti.x;
           if (vrs[4 * i6] < 1e29) {
             alt = (1.0 - te) * vec2(vrs[4 * i6], vrs[4 * i6 + 1]) - te * vec2(vrs[4 * i6 + 2], vrs[4 * i6 + 3]);
             bs = length(alt - me) > ZFG_DF_EDGE_GATE ? ZFG_DF_EDGE_SUPPORT : 0;

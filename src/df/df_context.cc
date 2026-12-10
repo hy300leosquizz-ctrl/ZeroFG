@@ -37,6 +37,9 @@
 #include "df_halo.h"
 #ifdef ZFG_DF_ALT_PASS
 #include "df_alt.h"
+#ifndef ZFG_DF_ALT_STEP
+#define ZFG_DF_ALT_STEP 1
+#endif
 #endif
 #include "df_cam.h"
 #include "df_cut.h"
@@ -131,7 +134,10 @@ constexpr int kCutCorrelation = 300;  // thousandths: under this co-located corr
 constexpr uint32_t kCutLevelWidth = 128;
 // Standalone RZ only: direct cleanup args, grouped cut, lazy sharp samples,
 // identity-store elision and texture-only fine flow. Pyramid retention is separate.
-constexpr int kProductOpts = 31 | 32 | 64 | 128 | 256 | 512;  // RZ+ (2026-11-20): 32 the camera start, 64 the HUD hold, 128 the cut over the lit points; 1.2.1: 256 the flow guided by colour (shaders/df/df_common.glsl), 512 the Advanced VTF Filter (Vector Trail Fill): the halo disguised as the background's motion (shaders/df/df_halo.comp, df_clean_t.comp)
+#ifndef ZFG_DF_PRODUCT_DROP
+#define ZFG_DF_PRODUCT_DROP 0   // lab: product bits to clear (ZEROFG_DF_PRODUCT_DROP)
+#endif
+constexpr int kProductOpts = (31 | 32 | 64 | 128 | 256 | 512) & ~(ZFG_DF_PRODUCT_DROP);  // RZ+ (2026-11-20): 32 the camera start, 64 the HUD hold, 128 the cut over the lit points; 1.2.1: 256 the flow guided by colour (shaders/df/df_common.glsl), 512 the Advanced VTF Filter (Vector Trail Fill): the halo disguised as the background's motion (shaders/df/df_halo.comp, df_clean_t.comp)
 
 uint32_t Groups(uint32_t extent, uint32_t local) { return (extent + local - 1) / local; }
 
@@ -979,15 +985,6 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
       Dispatch(cmd, Stage::kDense1, PyramidSet(uint32_t(l)), &dense, sizeof(dense), Groups(L.w, 8), Groups(L.h, 8));
       ComputeBarrier(cmd);
     }
-#ifdef ZFG_DF_ALT_PASS
-    {
-      const Level& F = levels_[finest_];
-      Push alt;
-      alt.a[0] = int32_t(F.w); alt.a[1] = int32_t(F.h); alt.a[2] = (1 << finest_) * int32_t(PictureW() / width_);
-      Dispatch(cmd, Stage::kAlt, 0, &alt, sizeof(alt), Groups(F.w, 8), Groups(F.h, 8));
-      ComputeBarrier(cmd);
-    }
-#endif
 
     have_last_ = true;
   }
@@ -1028,6 +1025,17 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
       cut.a[0] = int32_t(levels_[level].w); cut.a[1] = int32_t(levels_[level].h);
       cut.b[0] = kCutCorrelation;
       Dispatch(cmd, Stage::kCut, PyramidSet(level), &cut, sizeof(cut), Groups(levels_[level].w, 8), Groups(levels_[level].h, 8));
+#ifdef ZFG_DF_ALT_PASS
+      // Lab EDGE_CAND 6: the alternative motions beside the cut's first dispatch (both read only the pair's flow and pyramid), sharing its
+      // barrier: a pass of its own cost its barrier (~0.13 ms on the 840) more than its work. Once per pair.
+      if (first) {
+        const Level& F = levels_[finest_];
+        Push alt;
+        const uint32_t gw = Groups(F.w, ZFG_DF_ALT_STEP), gh = Groups(F.h, ZFG_DF_ALT_STEP);
+        alt.a[0] = int32_t(gw); alt.a[1] = int32_t(gh); alt.a[2] = (1 << finest_) * int32_t(PictureW() / width_);
+        Dispatch(cmd, Stage::kAlt, 0, &alt, sizeof(alt), Groups(gw, 8), Groups(gh, 8));
+      }
+#endif
       ComputeBarrier(cmd);
       cut.a[2] = 1;
       Dispatch(cmd, Stage::kCut, PyramidSet(level), &cut, sizeof(cut), 1, 1);

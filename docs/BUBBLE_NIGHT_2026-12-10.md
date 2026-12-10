@@ -49,6 +49,19 @@ The final pass tests it against the pixel's own motion on the A/B pictures and k
 - ALT_SLIM 1/2 (no dynamic indexing; far ring only where the near one differs): same pixels, no measurable saving (the alt pass is
   already cheap).
 
+## Temporal stability
+
+`temporal_diag.py` on street_turn x4 (3 pairs, every 5th; the error's own temporal residual along the true motion, as dB: higher = the
+error moves with the scene instead of coming unstuck). Next to the character (24 px around layer 7):
+
+| build | unstuck near the character | unstuck, occlusion band | unstuck, motion |
+|---|---|---|---|
+| package | 28.98 dB | 29.66 | 37.34 |
+| pr1 | 30.71 | 30.55 | 39.18 |
+| g8 | 31.07 | 30.77 | 39.36 |
+
+The fix is also a temporal-stability gain (+2.1 dB beside the character).
+
 ## aVTF
 
 On top of propagation: no PSNR effect (34.93 = 34.93). The owner saw it working against the fix in game: off in every APK since.
@@ -59,4 +72,3 @@ On top of propagation: no PSNR effect (34.93 = 34.93). The owner saw it working 
 - The disocclusion strip (0-4 px band ~25-26 dB) is untouched by all of this: next target (LSFG-like soft blend of the two motions there).
 - The cleanup pass is the second most expensive pass (0.44 ms on a1s): driven by the doubt tiles; the NOFLOW result says the doubt
   can drop a lot, the question is which doubt is useful.
-- Temporal stability: `temporal_diag.py` on street_turn (package / pr1 / g8), needs a SEA-RAFT run (CPU heavy, alone).

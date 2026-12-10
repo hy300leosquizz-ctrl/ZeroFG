@@ -104,6 +104,49 @@ void main() {
       vec2 me = -2.0 * t0;
 #endif
       const vec3 Le = vec3(0.299, 0.587, 0.114);
+#if ZFG_DF_EDGE_CAND == 5
+      // EDGE_CAND 5, the two-candidate form (what a flow-resolution pass would hand the final pass): the motions 24 and 48 px away along the
+      // four axes (flow reads only); the alternative is the one most of them agree with among those differing from the pixel's own by more
+      // than ZFG_DF_EDGE_GATE (support >= ZFG_DF_EDGE_SUPPORT); then one image test, own vs alternative, over the plus of five taps.
+      {
+        vec2 cv5[8]; int n5 = 0;
+        for (int r = 1; r <= 2; ++r)
+          for (int k = 0; k < 4; ++k) {
+            vec2 o = 24.0 * float(r) * vec2(k == 0 ? 1.0 : k == 1 ? -1.0 : 0.0, k == 2 ? 1.0 : k == 3 ? -1.0 : 0.0);
+            vec2 mc = (1.0 - te) * full_flow_t(0, sc, px + o.x, py + o.y) - te * full_flow_t(1, sc, px + o.x, py + o.y);
+            if (length(mc - me) > ZFG_DF_EDGE_GATE) cv5[n5++] = mc;
+          }
+        int bs = 0; vec2 alt = me;
+        for (int i = 0; i < n5; ++i) {
+          float tol = max(2.0, 0.1 * length(cv5[i]));
+          int sup = 0;
+          for (int j = 0; j < n5; ++j) sup += length(cv5[j] - cv5[i]) < tol ? 1 : 0;
+          if (sup > bs) { bs = sup; alt = cv5[i]; }
+        }
+        if (bs >= ZFG_DF_EDGE_SUPPORT) {
+          float here5 = 0.0, alt5 = 0.0;
+          for (int q = 0; q < 5; ++q) {
+            vec2 d = q == 0 ? vec2(0.0) : vec2(q == 1 ? 2.0 : q == 2 ? -2.0 : 0.0, q == 3 ? 2.0 : q == 4 ? -2.0 : 0.0);
+            here5 += abs(dot(real_bil(0, px + d.x - te * me.x, py + d.y - te * me.y) - real_bil(1, px + d.x + (1.0 - te) * me.x, py + d.y + (1.0 - te) * me.y), Le));
+            alt5 += abs(dot(real_bil(0, px + d.x - te * alt.x, py + d.y - te * alt.y) - real_bil(1, px + d.x + (1.0 - te) * alt.x, py + d.y + (1.0 - te) * alt.y), Le));
+          }
+          if (alt5 < 0.8 * here5) {
+            pa = vec2(px, py) - te * alt;
+            pb = vec2(px, py) + (1.0 - te) * alt;
+            ca = real_bil(0, pa.x, pa.y);
+            cb = real_bil(1, pb.x, pb.y);
+            fa = full_flow_g(0, sc, pa.x, pa.y, dot(ca, kLuma));
+            fb = full_flow_g(1, sc, pb.x, pb.y, dot(cb, kLuma));
+            ea = length(fa - alt);
+            eb = length(fb + alt);
+            dis = 255.0 * abs(dot(ca - cb, Le));
+#ifdef ZFG_PHASE
+            mo = alt;
+#endif
+          }
+        }
+      }
+#else
       // EDGE_CAND 2: only at a motion edge, where the motion 32 px away along an axis differs from the pixel's own by more than ZFG_DF_EDGE_GATE px.
       bool edge = true;
 #if ZFG_DF_EDGE_CAND >= 2
@@ -194,6 +237,7 @@ void main() {
 #endif
       }
       }
+#endif
     }
 #endif
     if ((DF_OPTS & 128) != 0 && dis > pc.p.y) {

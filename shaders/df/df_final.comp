@@ -278,25 +278,45 @@ void main() {
 #endif
           // The own motion's centre tap is the pixel's own disagreement (dis, at pa / pb): no reads for it.
           float here5 = dis / 255.0, alt5 = abs(dot(real_bil(0, px - te * alt.x, py - te * alt.y) - real_bil(1, px + (1.0 - te) * alt.x, py + (1.0 - te) * alt.y), Le));
+#ifdef ZFG_DF_EDGE_WITNESS
+          // EDGE_WITNESS=L (Super Zeromeia, 2026-12-10): two witnesses. Besides the summed margin, at least two of the taps must each improve
+          // by more than L levels of 8-bit luma: one tap that matches by chance cannot carry the switch alone. No new reads.
+          int wins = here5 - alt5 > float(ZFG_DF_EDGE_WITNESS) / 255.0 ? 1 : 0;
+#endif
           for (int q = 1; q < ZFG_DF_EDGE_TAPS; ++q) {
             vec2 d = vec2(q == 1 ? 2.0 : q == 2 ? -2.0 : 0.0, q == 3 ? 2.0 : q == 4 ? -2.0 : 0.0);
-            here5 += abs(dot(real_bil(0, px + d.x - te * me.x, py + d.y - te * me.y) - real_bil(1, px + d.x + (1.0 - te) * me.x, py + d.y + (1.0 - te) * me.y), Le));
-            alt5 += abs(dot(real_bil(0, px + d.x - te * alt.x, py + d.y - te * alt.y) - real_bil(1, px + d.x + (1.0 - te) * alt.x, py + d.y + (1.0 - te) * alt.y), Le));
+            const float hq = abs(dot(real_bil(0, px + d.x - te * me.x, py + d.y - te * me.y) - real_bil(1, px + d.x + (1.0 - te) * me.x, py + d.y + (1.0 - te) * me.y), Le));
+            const float aq = abs(dot(real_bil(0, px + d.x - te * alt.x, py + d.y - te * alt.y) - real_bil(1, px + d.x + (1.0 - te) * alt.x, py + d.y + (1.0 - te) * alt.y), Le));
+            here5 += hq;
+            alt5 += aq;
+#ifdef ZFG_DF_EDGE_WITNESS
+            wins += hq - aq > float(ZFG_DF_EDGE_WITNESS) / 255.0 ? 1 : 0;
+#endif
           }
 #ifndef ZFG_DF_EDGE_RATIO
 #define ZFG_DF_EDGE_RATIO 0.8
+#endif
+#ifdef ZFG_DF_EDGE_WITNESS
+#define DF_EDGE_TAKE (alt5 < ZFG_DF_EDGE_RATIO * here5 && wins >= 2)
+#else
+#define DF_EDGE_TAKE (alt5 < ZFG_DF_EDGE_RATIO * here5)
 #endif
 #ifdef ZFG_DF_EDGE_CONFIRM
           // EDGE_CONFIRM (2026-12-10, the fireflies): a pixel decided alone by the image test speckles on flat character texture (the
           // background's motion matches hair by chance and the switched pixel reads the background beside it). The alternative must also be
           // confirmed by the solved motion at one of its two ends (the flow there agrees with it within EDGE_CONFIRM px + a tenth of its
           // length); on the character both ends land on the character, whose flow is its own, and the switch is undone.
-          if (alt5 < ZFG_DF_EDGE_RATIO * here5) {
+          if (DF_EDGE_TAKE) {
             const vec2 qa = vec2(px, py) - te * alt, qb = vec2(px, py) + (1.0 - te) * alt;
             const vec3 ka = real_bil(0, qa.x, qa.y), kb = real_bil(1, qb.x, qb.y);
             const vec2 ga = full_flow_g(0, sc, qa.x, qa.y, dot(ka, kLuma)), gb = full_flow_g(1, sc, qb.x, qb.y, dot(kb, kLuma));
             const float xa = length(ga - alt), xb = length(gb + alt);
-            if (min(xa, xb) < ZFG_DF_EDGE_CONFIRM + 0.1 * length(alt)) {
+            // An end outside the picture has no authority: the clamped read returns the border's flow (Super Zeromeia).
+            const vec2 lim = vec2(float(W) - 1.0, float(H) - 1.0);
+            const bool ina = all(greaterThanEqual(qa, vec2(0.0))) && all(lessThanEqual(qa, lim));
+            const bool inb = all(greaterThanEqual(qb, vec2(0.0))) && all(lessThanEqual(qb, lim));
+            const float tol = ZFG_DF_EDGE_CONFIRM + 0.1 * length(alt);
+            if ((ina && xa < tol) || (inb && xb < tol)) {
               pa = qa; pb = qb; ca = ka; cb = kb; fa = ga; fb = gb; ea = xa; eb = xb;
               dis = 255.0 * abs(dot(ca - cb, Le));
 #ifdef ZFG_PHASE
@@ -305,7 +325,7 @@ void main() {
             }
           }
 #else
-          if (alt5 < ZFG_DF_EDGE_RATIO * here5) {
+          if (DF_EDGE_TAKE) {
             pa = vec2(px, py) - te * alt;
             pb = vec2(px, py) + (1.0 - te) * alt;
             ca = real_bil(0, pa.x, pa.y);
@@ -602,7 +622,13 @@ void main() {
 #else
       out_words[i] = q.r | (q.g << 10) | (q.b << 20) | (3u << 30);
 #endif
+#ifdef ZFG_DF_CLIST_COUNT
+      // Lab CLIST_COUNT (Super Zeromeia's packing): the tile's word counts its doubts per 8 x 8 quadrant, one byte each (at most 64 per
+      // picture, the word cleared before it: no carry). Same address and as many atomics as the flag; nonzero still means a doubt.
+      if (doubt) atomicAdd(c_words[(y / 16) * ((W + 15) / 16) + x / 16], 1u << (8u * (((uint(x) >> 3) & 1u) | (((uint(y) >> 3) & 1u) << 1))));
+#else
       if (doubt) atomicOr(c_words[(y / 16) * ((W + 15) / 16) + x / 16], 1u);
+#endif
     }
     return;
   }

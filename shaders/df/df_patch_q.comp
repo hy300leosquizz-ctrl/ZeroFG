@@ -133,14 +133,17 @@ void main() {
                         k == 2 ? 1.0 : k == 3 ? -1.0 : k >= 4 ? (k < 6 ? 0.7071 : -0.7071) : 0.0);
         vec2 o = ZFG_DF_PROP_R * float(r) * dir;
         vec2 v = flow_bil(fo, w, h, cx + o.x, cy + o.y);
+#ifndef ZFG_DF_PROP_BIAS
+#define ZFG_DF_PROP_BIAS 1.0   // a propagated start's cost is scaled by this before the test (below 1: easier than the 20 % other starts need)
+#endif
 #ifdef ZFG_DF_PROP_SKIP
         // A neighbour with the patch's own start is no new start: most of a picture moves as one, so a wave whose patches all see the
         // same motion around them skips the test (the decision is the whole subgroup's: the cost's shuffles need every lane).
         const bool need = length(v - u0) > ZFG_DF_PROP_SKIP;
         if (!subgroupAny(need)) continue;
-        float c = need ? start_cost(i1b, bx, by, v, T, W) : 3.4e38;
+        float c = need ? ZFG_DF_PROP_BIAS * start_cost(i1b, bx, by, v, T, W) : 3.4e38;
 #else
-        float c = start_cost(i1b, bx, by, v, T, W);
+        float c = ZFG_DF_PROP_BIAS * start_cost(i1b, bx, by, v, T, W);
 #endif
         pick = c < best ? v : pick;
         best = c < best ? c : best;

@@ -92,7 +92,13 @@ void main() {
   // RZ+ (DF_PRODUCT_OPTS bit 5, lab cam=1, 2026-11-20): the camera's shift from df_cam.comp is a start on every level; pc.c.w the coarsest
   // level's width (0: no camera word this pair). A fast pan outruns the search's reach and RZ crossfaded A and B (Arkham 1 +1.25 dB).
   const bool cam = (DF_PRODUCT_OPTS & 32) != 0 && pc.c.w > 0 && c_pad[0] != 0u;
-  if (pc.p.x != 0.0 || pc.p.y != 0.0 || cam) {
+#ifndef ZFG_DF_PROP
+#define ZFG_DF_PROP 0
+#endif
+#ifndef ZFG_DF_PROP_R
+#define ZFG_DF_PROP_R 12.0
+#endif
+  if (pc.p.x != 0.0 || pc.p.y != 0.0 || cam || (ZFG_DF_PROP > 0 && pc.p.w > 0.0)) {
     float best = start_cost(i1b, bx, by, u0, T, W) * pc.p.w;
     vec2 pick = u0;
     if (cam) {
@@ -107,6 +113,22 @@ void main() {
       pick = c < best ? vec2(0.0) : pick;
       best = c < best ? c : best;
     }
+#if ZFG_DF_PROP > 0
+    // Lab (2026-12-09, the bubble): propagation. The level's flow ZFG_DF_PROP_R (and twice that) level pixels away competes as a start:
+    // next to a character the camera follows, the field inherited from the coarse levels carries the character's motion some 32 picture
+    // pixels into the background, and a patch there (little texture of its own) cannot walk out of it; the background's own motion a few
+    // patches further out can win the start test (PatchMatch's propagation, at a reach the bubble needs). 1: the 4 axes at R; 2: also 2R; 3: 8 directions at R and 2R.
+    for (int r = 1; r <= (ZFG_DF_PROP >= 2 ? 2 : 1); ++r)
+      for (int k = 0; k < (ZFG_DF_PROP >= 3 ? 8 : 4); ++k) {
+        vec2 dir = vec2(k == 0 ? 1.0 : k == 1 ? -1.0 : k >= 4 ? (k % 2 == 0 ? 0.7071 : -0.7071) : 0.0,
+                        k == 2 ? 1.0 : k == 3 ? -1.0 : k >= 4 ? (k < 6 ? 0.7071 : -0.7071) : 0.0);
+        vec2 o = ZFG_DF_PROP_R * float(r) * dir;
+        vec2 v = flow_bil(fo, w, h, cx + o.x, cy + o.y);
+        float c = start_cost(i1b, bx, by, v, T, W);
+        pick = c < best ? v : pick;
+        best = c < best ? c : best;
+      }
+#endif
     if (pc.p.y != 0.0) {
       // B of the last pair is A of this one: its field, turned around, sits on this very picture; on B it is the same motion, a pair later.
       vec2 last = textureLod(flowT1, (vec2(cx, cy) + 0.5) / vec2(w, h), 0.0).rg * pc.p.z * (d == 0 ? -1.0 : 1.0);

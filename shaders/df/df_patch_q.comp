@@ -127,8 +127,9 @@ void main() {
     // next to a character the camera follows, the field inherited from the coarse levels carries the character's motion some 32 picture
     // pixels into the background, and a patch there (little texture of its own) cannot walk out of it; the background's own motion a few
     // patches further out can win the start test (PatchMatch's propagation, at a reach the bubble needs). 1: the 4 axes at R; 2: also 2R; 3: 8 directions at R and 2R.
-    for (int r = 1; r <= (ZFG_DF_PROP >= 2 ? 2 : 1); ++r)
-      for (int k = 0; k < (ZFG_DF_PROP >= 3 ? 8 : 4); ++k) {
+    // 4: two starts per patch, the axis alternating with the patch's parity (i + j): half the reads, the information still crosses both axes.
+    for (int r = 1; r <= (ZFG_DF_PROP == 2 || ZFG_DF_PROP == 3 ? 2 : 1); ++r)
+      for (int k = (ZFG_DF_PROP == 4 ? 2 * ((i + j) & 1) : 0); k < (ZFG_DF_PROP == 4 ? 2 * ((i + j) & 1) + 2 : ZFG_DF_PROP == 3 ? 8 : 4); ++k) {
         vec2 dir = vec2(k == 0 ? 1.0 : k == 1 ? -1.0 : k >= 4 ? (k % 2 == 0 ? 0.7071 : -0.7071) : 0.0,
                         k == 2 ? 1.0 : k == 3 ? -1.0 : k >= 4 ? (k < 6 ? 0.7071 : -0.7071) : 0.0);
         vec2 o = ZFG_DF_PROP_R * float(r) * dir;

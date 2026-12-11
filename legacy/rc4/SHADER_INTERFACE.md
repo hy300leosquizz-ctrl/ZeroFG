@@ -1,30 +1,55 @@
-# Interface dos shaders
+# Shader interface
 
-Cada passe usa o conjunto de descritores 0. A tabela indica o binding, o nome da declaraÃ§Ã£o no GLSL e o tipo. Os campos de cada bloco de push constants estÃ£o nos links para os shaders. O layout no host usa a mesma ordem e tamanhos. As imagens `r8` e `rgb10_a2` sÃ£o `VK_FORMAT_R8_UNORM` e `VK_FORMAT_A2B10G10R10_UNORM_PACK32`.
+Every pass uses descriptor set 0. The table gives the binding, the declaration's
+name in the GLSL and its type. The fields of each push constant block are in the
+linked shaders; the host layout uses the same order and sizes. `r8` and
+`rgb10_a2` images are `VK_FORMAT_R8_UNORM` and
+`VK_FORMAT_A2B10G10R10_UNORM_PACK32`.
 
-| Passe e GLSL | Push constants | Bindings |
+| Pass and GLSL | Push constants | Bindings |
 | --- | ---: | --- |
-| [Crop](shaders/rc3/crop.comp) | 24 B | `0` physical_input (sampler + view) Â· `1` working_input (storage rgb10_a2) |
-| [D0p](shaders/rc3/d0p_photo.comp) | 20 B | `0` source_a (sampler + view) Â· `1` source_b (sampler + view) Â· `2` Photo (SSBO) Â· `3` Counters (SSBO) |
-| [D0](shaders/rc3/d0_frontend.comp) | 32 B | `0` source_image (sampler + view) Â· `1` pyramid_l0 (storage r8) Â· `2` pyramid_l1 (storage r8) Â· `3` pyramid_l2 (storage r8) |
-| [D1](shaders/rc3/d1_evidence.comp) | 24 B | `0` pyramid_a (sampler + view) Â· `1` pyramid_b (sampler + view) Â· `2` CoarseField (SSBO) Â· `3` CoarseAlt (SSBO) Â· `4` Counters (SSBO) Â· `5` Photo (SSBO) |
-| [D2a / D2b](shaders/rc3/d2_refine.comp) | 32 B | `0` pyramid_a (sampler + view) Â· `1` pyramid_b (sampler + view) Â· `2` CoarseField (SSBO) Â· `3` FineField (SSBO) Â· `4` CoarseAlt (SSBO) Â· `5` FineAlt (SSBO) Â· `6` Counters (SSBO) Â· `7` Photo (SSBO) |
-| [D0a](shaders/rc3/d0a_lattice.comp) | 52 B | `0` source_image (sampler + view) Â· `1` block_out (storage r8) Â· `2` block_out_l1 (storage r8) Â· `3` camera_out (storage r8) Â· `4` Photo (SSBO) |
+| [Crop](shaders/rc3/crop.comp) | 24 B | `0` physical_input (sampler + view) · `1` working_input (storage rgb10_a2) |
+| [D0p](shaders/rc3/d0p_photo.comp) | 20 B | `0` source_a (sampler + view) · `1` source_b (sampler + view) · `2` Photo (SSBO) · `3` Counters (SSBO) |
+| [D0](shaders/rc3/d0_frontend.comp) | 32 B | `0` source_image (sampler + view) · `1` pyramid_l0 (storage r8) · `2` pyramid_l1 (storage r8) · `3` pyramid_l2 (storage r8) |
+| [D1](shaders/rc3/d1_evidence.comp) | 24 B | `0` pyramid_a (sampler + view) · `1` pyramid_b (sampler + view) · `2` CoarseField (SSBO) · `3` CoarseAlt (SSBO) · `4` Counters (SSBO) · `5` Photo (SSBO) |
+| [D2a / D2b](shaders/rc3/d2_refine.comp) | 32 B | `0` pyramid_a (sampler + view) · `1` pyramid_b (sampler + view) · `2` CoarseField (SSBO) · `3` FineField (SSBO) · `4` CoarseAlt (SSBO) · `5` FineAlt (SSBO) · `6` Counters (SSBO) · `7` Photo (SSBO) |
+| [D0a](shaders/rc3/d0a_lattice.comp) | 52 B | `0` source_image (sampler + view) · `1` block_out (storage r8) · `2` block_out_l1 (storage r8) · `3` camera_out (storage r8) · `4` Photo (SSBO) |
 | [D0b](shaders/rc3/d0b_luma_full.comp) | 8 B | `0` source_image (sampler + view) · `1` luma_out (storage r8) |
-| [D4c voto](shaders/rc3/d4c_camera.comp) | 16 B | `0` luma_a (sampler + view) Â· `1` FieldIn (SSBO) Â· `3` Counters (SSBO) |
-| [D4c custo](shaders/rc3/d4c_cost.comp) | 8 B | `0` luma_b (sampler + view) |
-| [D4c escolha](shaders/rc3/d4c_pick.comp) | 0 B |  |
-| [D4](shaders/rc3/d4_fine.comp) | 68 B | `0` luma_a (sampler + view) Â· `1` luma_b (sampler + view) Â· `2` FieldIn (SSBO) Â· `3` FieldOut (SSBO) Â· `4` AltIn (SSBO) Â· `5` Counters (SSBO) Â· `6` Camera (SSBO) Â· `7` AltOut (SSBO) Â· `8` AuxIn (SSBO) Â· `9` AuxOut (SSBO) Â· `10` ChangedOut (SSBO) Â· `11` ActiveList (SSBO) Â· `12` L1In (SSBO) Â· `13` History (SSBO) Â· `14` Observ (SSBO) |
-| [D3](shaders/rc3/d3_cells.comp) | 84 B | `0` RawField (SSBO) Â· `1` CellField (SSBO) Â· `2` RawAlt (SSBO) Â· `3` CellAlt (SSBO) Â· `4` Counters (SSBO) Â· `5` Support (SSBO) Â· `6` History (SSBO) Â· `7` Observ (SSBO) Â· `8` Photo (SSBO) Â· `9` a_cells (sampler + view) |
-| [D5](shaders/rc4/d5a_resolve.comp) | 128 B | `0` source_a (sampler + view) Â· `1` source_b (sampler + view) Â· `2` CellField (SSBO) Â· `3` output_image (storage rgb10_a2) Â· `4` CellAlt (SSBO) Â· `5` Counters (SSBO) Â· `6` cubic_a (sampler + view) Â· `7` cubic_b (sampler + view) Â· `8` Photo (SSBO) |
-| [Slim](shaders/rc4/dirt_slim.comp) | 48 B | `0` source_a (sampler + view) Â· `1` source_b (sampler + view) Â· `2` Field (SSBO) Â· `3` scratch (sampler + view) Â· `4` out_image (storage rgb10_a2) Â· `5` Label (SSBO) Â· `6` mask_image (storage r8) Â· `7` mask_tex (sampler + view) |
+| [D4c vote](shaders/rc3/d4c_camera.comp) | 16 B | `0` luma_a (sampler + view) · `1` FieldIn (SSBO) · `3` Counters (SSBO) |
+| [D4c cost](shaders/rc3/d4c_cost.comp) | 8 B | `0` luma_b (sampler + view) |
+| [D4c pick](shaders/rc3/d4c_pick.comp) | 0 B |  |
+| [D4](shaders/rc3/d4_fine.comp) | 68 B | `0` luma_a (sampler + view) · `1` luma_b (sampler + view) · `2` FieldIn (SSBO) · `3` FieldOut (SSBO) · `4` AltIn (SSBO) · `5` Counters (SSBO) · `6` Camera (SSBO) · `7` AltOut (SSBO) · `8` AuxIn (SSBO) · `9` AuxOut (SSBO) · `10` ChangedOut (SSBO) · `11` ActiveList (SSBO) · `12` L1In (SSBO) · `13` History (SSBO) · `14` Observ (SSBO) |
+| [D3](shaders/rc3/d3_cells.comp) | 84 B | `0` RawField (SSBO) · `1` CellField (SSBO) · `2` RawAlt (SSBO) · `3` CellAlt (SSBO) · `4` Counters (SSBO) · `5` Support (SSBO) · `6` History (SSBO) · `7` Observ (SSBO) · `8` Photo (SSBO) · `9` a_cells (sampler + view) |
+| [D5](shaders/rc4/d5a_resolve.comp) | 128 B | `0` source_a (sampler + view) · `1` source_b (sampler + view) · `2` CellField (SSBO) · `3` output_image (storage rgb10_a2) · `4` CellAlt (SSBO) · `5` Counters (SSBO) · `6` cubic_a (sampler + view) · `7` cubic_b (sampler + view) · `8` Photo (SSBO) |
+| [Slim](shaders/rc4/dirt_slim.comp) | 48 B | `0` source_a (sampler + view) · `1` source_b (sampler + view) · `2` Field (SSBO) · `3` scratch (sampler + view) · `4` out_image (storage rgb10_a2) · `5` Label (SSBO) · `6` mask_image (storage r8) · `7` mask_tex (sampler + view) |
 
-## Encadeamento e integraÃ§Ã£o parcial
+## Chaining and partial integration
 
-- Em D0, cada dispatch recebe uma fonte e grava os seus nÃ­veis L0, L1 e L2. D2a grava L1, D2b grava L0. A forma histÃ³rica H0 de D2 compila com `ZFG_H1_ENABLED=0`.
-- D4c usa um SSBO compartilhado pelos trÃªs despachos. Seus dois candidatos sÃ£o medidos em pixels Aâ†’B. D4 lÃª o campo anterior e escreve em outro buffer a cada passada. As passadas alternam os buffers depois de uma barreira.
-- Em D4, a amostra luma A vem da malha R8 compactada e B Ã© um plano R8 inteiro. Bindings auxiliares e buffers ainda presentes no layout devem seguir o dispatch. D3 gera o campo consumido por D5 e Slim. Seus 16 bytes por cÃ©lula sÃ£o dois floats de deslocamento, confianÃ§a e cobertura.
-- Em D5, os bindings 6 e 7 sÃ£o as mesmas imagens que 0 e 1 com sampler cÃºbico quando esse caminho estÃ¡ habilitado. A saÃ­da fica em scratch RGB10A2. O sampler linear usa clamp-to-edge. O crop usa acesso por texel inteiro.
-- No Slim, a mesma imagem R8 da mÃ¡scara aparece como storage no binding 6 e amostrada no 7, em `GENERAL`. Os rÃ³tulos ocupam 8 bytes por bloco, com o vetor empacotado em duas meias precisÃµes e uma flag de 32 bits. Despache os passos 0 e 1 sobre a grade de blocos (arredondada para cima) e o passo 2 sobre a imagem de trabalho. Use grupos de 8Ã—8 e barreiras entre passos. No passo 2, a flag `bypass` copia a imagem antes do Slim. A proteÃ§Ã£o de borda usa bit 1 e a de estrutura estÃ¡tica usa bits 2 (rÃ³tulo) e 4 (aplicaÃ§Ã£o).
-- As especializaÃ§Ãµes estÃ£o declaradas por ID no GLSL. `CreatePasses` e `RecordFrame` no dispatch sÃ£o a referÃªncia para valores, estruturas de push, recursos provisÃ³rios e transiÃ§Ãµes. Ramos histÃ³ricos sem seleÃ§Ã£o na API tÃªm finalidade de referÃªncia de cÃ³digo. O core fixa o shader de blur 5Ã—5 e o detector Compat.
-- Preserve `VK_ACCESS_2_SHADER_WRITE_BIT` como acesso de origem entre os passes compute dependentes, com destinos apropriados. Para imagens escritas e depois amostradas em passes separados, respeite tambÃ©m as transiÃ§Ãµes de layout.
+- In D0, each dispatch takes one source and writes its L0, L1 and L2 levels. D2a
+  writes L1, D2b writes L0. D2's historical H0 form compiles with
+  `ZFG_H1_ENABLED=0`.
+- D4c uses one SSBO shared by its three dispatches. Its two candidates are
+  measured in A→B pixels. D4 reads the previous field and writes another buffer
+  on every pass; the passes swap buffers after a barrier.
+- In D4, the A luma sample comes from the packed R8 lattice and B is a whole R8
+  plane. Auxiliary bindings and buffers still present in the layout must follow
+  the dispatch. D3 produces the field D5 and Slim consume: 16 bytes per cell,
+  two floats of displacement, confidence and coverage.
+- In D5, bindings 6 and 7 are the same images as 0 and 1 with a cubic sampler
+  when that path is enabled. The output goes to an RGB10A2 scratch image. The
+  linear sampler uses clamp-to-edge. The crop uses whole-texel access.
+- In Slim, the same R8 mask image appears as storage at binding 6 and sampled at
+  7, in `GENERAL`. Labels take 8 bytes per block: the vector packed in two half
+  floats and a 32-bit flag. Dispatch steps 0 and 1 over the block grid (rounded
+  up) and step 2 over the working image, in 8×8 groups with barriers between
+  steps. In step 2, the `bypass` flag copies the image before Slim. Border
+  protection uses bit 1; static-structure protection uses bits 2 (labels) and 4
+  (apply).
+- Specialisations are declared by ID in the GLSL. `CreatePasses` and
+  `RecordFrame` in the dispatch are the reference for values, push structures,
+  transient resources and transitions. Historical branches with no selection in
+  the API are kept as code reference. The core fixes the 5×5 blur shader and the
+  Compat detector.
+- Keep `VK_ACCESS_2_SHADER_WRITE_BIT` as the source access between dependent
+  compute passes, with suitable destinations. For images written and then
+  sampled in separate passes, also respect the layout transitions.

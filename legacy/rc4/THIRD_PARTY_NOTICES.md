@@ -1,10 +1,20 @@
-# Avisos e proveniência
+# Notices and provenance
 
 Copyright (c) 2026 hy300leosquizz-ctrl (ZeroFG).
 
-O código desta distribuição deriva da linhagem RC3/RC4 do projeto ZeroFG. Os shaders históricos foram selecionados para os caminhos que compõem o RC4. O crop, o build, a interface de integração e a seleção das configurações foram adaptados para a distribuição independente. A licença MIT desta seleção consta em [LICENSE](LICENSE). A atribuição legal ao código de origem independe de como o produto resultante é nomeado.
+The code in this distribution derives from the RC3/RC4 line of the ZeroFG
+project. The historical shaders were selected for the paths that make up RC4.
+The crop, the build, the integration interface and the choice of settings were
+adapted for the standalone distribution. The MIT license of this selection is
+in [LICENSE](LICENSE). The legal attribution to the original code holds however
+the resulting product is named.
 
-## Dependências externas
+## External dependencies
 
-- **Vulkan e cabeçalhos Vulkan (Khronos Group)**. A biblioteca usa a API Vulkan e os cabeçalhos fornecidos pelo ambiente de build. Os cabeçalhos do Vulkan SDK e o loader do host são externos; seus avisos e licenças acompanham as respectivas distribuições.
-- **Ferramentas de build**. CMake, compilador C++20, Python, glslang e SPIRV-Tools são executados ou fornecidos pelo ambiente de build. Este pacote contém o script que os invoca.
+- **Vulkan and the Vulkan headers (Khronos Group).** The library uses the Vulkan
+  API and the headers supplied by the build environment. The Vulkan SDK's
+  headers and the host's loader are external; their notices and licenses come
+  with their own distributions.
+- **Build tools.** CMake, a C++20 compiler, Python, glslang and SPIRV-Tools are
+  run or supplied by the build environment. This package contains the script
+  that invokes them.

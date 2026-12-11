@@ -1,7 +1,7 @@
 # ZeroFG
 
-> Frame generation for mobile GPUs, built on Vulkan. **Version 1.2.2.**
-> **Now on Android and iOS.**
+> Frame generation for mobile GPUs, built on Vulkan. **Version 1.3.**
+> **On Android and iOS.**
 
 ZeroFG multiplies a game's frame rate by the factor you choose (x2, x3 or x4)
 by creating synthetic frames between the real ones. A game at 30 fps can show
@@ -16,38 +16,123 @@ This repository has:
 - **the integration notes** ([INTEGRATION.md](INTEGRATION.md)): how to bring
   ZeroFG into your own host.
 
-## New: ZeroFG on iOS 🍎
+## What's new in 1.3
 
-*An update to the 1.2.2 flavour, no new version: same engine, same presenter,
-now on the iPhone.*
+Three new mechanisms in the engine, each with one job:
+**HUD S.H.I.E.L.D.** decides what stays on the screen, **Motion R.A.N.G.E.**
+improves what moves, and **Clean S.C.O.U.T.** decides where the cleanup runs.
 
-Courtesy of the brilliant work of **[J1coding](https://github.com/J1coding)**,
-ZeroFG now runs on iOS. He brought it to the iPhone in ARMSX3's iOS port
-([ARMSX2/ARMSX3#383](https://github.com/ARMSX2/ARMSX3/pull/383)), and he did it
-so fast that we did not think it could be done that soon. Our presenter and host
-kit were written for Android from top to bottom: frames handed between devices
-as AHardwareBuffers, waits on sync files, present times on Android's clock.
-MoltenVK has none of that. Instead of writing a small presenter of his own, he
-ported **ours, whole**, so ZeroFG's pacing and latency work runs on iOS
-unchanged:
+### HUD S.H.I.E.L.D.
+*Synthetic-trained Hold Inference with Explicit Learned Decisions*
 
-- frames cross to the presenter's device as **Metal textures**, and every wait
-  is a timeline on a **Metal shared event**;
-- he found and fixed two problems that freeze the screen and that nobody
-  documents: Core Animation's clock stops while the phone sleeps (so every
-  present target drifted into the future), and Core Animation silently shows
-  **no frame** whose target is about 35 ms or more ahead;
-- he made the presenter survive the app going to the background, where Metal
-  drops any device that is sent work, and come back within two seconds.
+Keeps the interface in place while the camera turns. Before the motion search,
+the engine finds the elements that must stay fixed on the screen, so the search
+never drags them along with the world. In DroidDeck, the button that used to
+bend and travel during a pan now comes out whole.
 
-On an iPhone 17 Pro Max at 120 Hz, Demon's Souls runs at 30 real frames plus 26
-to 30 generated ones per second. And he kept it all behind the Apple switch,
-checking all 1,432 of ARMSX3's Android translation units to prove Android did
-not move.
+It began as a neural network. To learn what a good HUD hold looks like, we
+built **BacterIA**, a recurrent micro-CNN (6,901 parameters, working at a
+quarter of the resolution), and trained it against real middle frames: for
+every pixel it learned how far to trust the motion and how far the still
+average of the two real frames. On PS2 games held out of its training it beat
+our earlier HUD hold by up to 2.2 dB on the HUD. Then we used it as the
+yardstick: what it had learned was distilled into a fixed rule over a few cheap
+signals per cell, and the rule moved in front of the motion search instead of
+after it. That rule is S.H.I.E.L.D. It cuts the network's cost by 100 %: about
+394 million multiply-adds per 1280 x 720 frame, gone, while the rule itself
+costs within measurement noise on the Adreno 840. And in our later lab rounds
+it went past the network it learned from. No neural network runs in the game.
 
-Thank you, J1coding. The Apple path now lives in this repository, credited to
-him, for any iOS host to use: see
-[`host/portable`](host/portable/README.md#apple-ios).
+BacterIA itself is free to use, under the MIT license: see
+[Open research, under MIT](#open-research-under-mit).
+
+### Motion R.A.N.G.E.
+*Radius-Augmented Neighbor-Guided Estimation*
+
+Cuts the halo of scenery that seems to follow a character during a camera turn.
+The estimator takes the motions found around a region as starting points and
+tests whether they explain that region too. In Resident Evil 4 at x4, the
+ground next to Leon's head now follows the rest of the street instead of
+sticking to his outline. It replaces 1.2.1's Advanced VTF Filter, which treated
+the same halo after the fact.
+
+### Clean S.C.O.U.T.
+*Skip Cleanup On Unqualified Tiles*
+
+Finds where the cleanup can change the picture and skips the rest. From a count
+of the doubt signals in each block, it drops the blocks where no pixel could
+reach the filter's threshold: 5 % to 34 % fewer blocks than before on our
+clips, with the output identical bit for bit. On the Adreno 840 with Turnip
+(Steven's v27.0.0-R3), 2-4 % less GPU time per generated frame, in every
+paired run, with the same slowest frames.
+
+### Also in the core
+
+- **Blend by phase (F0).** After motion compensation, each real frame weighs
+  by how close the generated frame sits to it: at ¼, A weighs more; in the
+  middle, both equally; at ¾, B more. A slightly softer picture, with less dirt
+  and a higher score everywhere we measured.
+- **One cut decision per pair.** "Was there a scene cut between A and B?" has
+  the same answer for every generated frame of that pair, so it is computed once
+  and reused, with identical output.
+
+## How 1.3 compares
+
+The same pairs and the same ruler as the 1.2 tables: we give the generators
+every other frame and score them against the real one they skipped. PSNR in dB,
+pooled over the pairs, higher is better, best of each row in bold. LSFG 3.1 runs
+its own shaders from the user's Lossless.dll in the same harness.
+
+### 30 -> 60, the real case
+
+A 30 fps game shown at 60, from 60 fps gameplay videos.
+
+| Clip (30 -> 60) | ZeroFG 1.3 | ZeroFG 1.2 | LSFG 3.1 | 1.3 vs LSFG |
+| --- | --- | --- | --- | --- |
+| Spider-Man 2 (web 4K60, 720p) | **21.30** | 21.14 | 20.97 | +0.33 |
+| Uncharted 4 (web 4K60, 720p) | **20.87** | 20.66 | 20.39 | +0.47 |
+| Forza Horizon 5 (web 4K60, 720p) | **22.03** | 21.94 | 21.65 | +0.38 |
+| Arkham Knight (web 4K60, 1080p) | **28.30** | 28.18 | 27.94 | +0.36 |
+| Arkham Knight (web 4K60, 720p) | **28.83** | 28.74 | 28.49 | +0.34 |
+| Arkham Knight, One Man Army (web 1080p60, 720p) | **32.05** | 31.76 | 31.61 | +0.45 |
+
+ZeroFG 1.3 is ahead of 1.2 and of LSFG 3.1 on all six clips. Pair by pair, LSFG
+3.1 falls more than 0.5 dB behind 1.3 on 241 of 556 pairs; 1.3 falls that far
+behind LSFG on 22.
+
+### 15 -> 30, the stress test
+
+The same on 30 fps sources: twice the motion.
+
+| Clip (15 -> 30) | ZeroFG 1.3 | ZeroFG 1.2 | LSFG 3.1 | 1.3 vs LSFG |
+| --- | --- | --- | --- | --- |
+| Arkham City, fast pan | **25.66** | 25.18 | 24.69 | +0.97 |
+| Arkham City | **24.96** | 24.83 | 24.87 | +0.09 |
+| God of War II | **25.07** | 24.97 | 24.98 | +0.10 |
+| Katamari Damacy 1 | **27.55** | 27.29 | 27.17 | +0.37 |
+| Katamari Damacy 2 | **27.83** | 27.57 | 27.55 | +0.28 |
+| Rayman (a wipe transition) | 19.83 | **20.05** | 19.36 | +0.47 |
+| A reel of scene cuts | **22.54** | 22.17 | 22.12 | +0.42 |
+
+ZeroFG 1.3 is ahead of LSFG 3.1 on all seven clips (1.2 was level with it on
+two) and of 1.2 on six; the Rayman wipe gives back 0.22 dB. Pair by pair, LSFG
+3.1 falls more than 0.5 dB behind 1.3 on 470 of 1,505 pairs; 1.3 on 87.
+
+Against 1.2 on all thirteen clips, 1.3 also gains in structure (SSIM), leaves
+fewer stray pixels, and loses no pair by more than 1 dB outside the Rayman wipe.
+Both 1.3 columns come from the engine itself; the 1.2 column too, and it
+reproduces the 1.2 release tables within 0.1 dB.
+
+## ZeroFG on iOS 🍎
+
+Courtesy of **[J1coding](https://github.com/J1coding)**, ZeroFG runs on the
+iPhone, in ARMSX3's iOS port
+([ARMSX2/ARMSX3#383](https://github.com/ARMSX2/ARMSX3/pull/383)). He ported our
+presenter whole to MoltenVK: frames cross as Metal textures, every wait is a
+Metal shared event, and he found and fixed two undocumented ways Core Animation
+freezes the screen. On an iPhone 17 Pro Max at 120 Hz, Demon's Souls runs at 30
+real frames plus 26 to 30 generated ones per second. The Apple path lives here,
+credited to him: see [`host/portable`](host/portable/README.md#apple-ios).
 
 ## How it works
 
@@ -55,148 +140,67 @@ ZeroFG finds how every pixel moved between two real frames, then draws the
 frames in between along that motion.
 
 1. **Pyramid.** Both frames are reduced to a stack of smaller versions.
-2. **Camera.** On the smallest one, every shift of the whole picture is tried;
+2. **HUD S.H.I.E.L.D.** The still interface is found first and kept out of the
+   motion search.
+3. **Camera.** On the smallest level, every shift of the whole picture is tried;
    the best is the first guess, so a fast pan does not outrun the search.
-3. **Motion, coarse to fine.** Each level refines the guess of the level above,
-   also trying "standing still" and the previous frame's answer.
-4. **HUD hold.** What stayed in place, with texture, for six frames in a row is
-   the HUD, and it stays put while the world moves behind it.
+4. **Motion, coarse to fine, with R.A.N.G.E.** Each level refines the guess of
+   the level above, also trying "standing still", the previous frame's answer
+   and the motions of the neighbourhood.
 5. **Scene cut.** A real cut shows the later frame whole; a wipe or a fade,
-   where what is lit in both frames still matches, is interpolated.
-6. **Picture and cleanup.** Both frames are blended along the motion at each
-   in-between point, and only the spots where they disagree are softened.
-   Where a moving object uncovers the background, the Advanced VTF Filter
-   (Vector Trail Fill) fills the uncovered pixels along the background's own
-   motion, from both frames.
+   where what is lit in both frames still matches, is interpolated. Decided
+   once per pair.
+6. **Picture and cleanup.** Both frames are blended along the motion, weighted
+   by the phase; Clean S.C.O.U.T. sends only the blocks where they disagree to
+   the cleanup.
 
-| Cost per generated frame at 1280 x 640 | x2 | x4 (three frames) |
-| --- | --- | --- |
-| Adreno 840 | 0.78 ms | 2.58 ms |
-| Adreno 650 (Turnip) | about 10 ms | |
+## Earlier releases
 
-## What's new in 1.2.2
+- **1.2.2** (2026-11): less latency from the presenter alone: a game at half
+  the refresh no longer stays one vsync late (a game locked at 30 fps: 91 ->
+  78.5 ms), a game near the refresh stops dropping real frames (74 -> 57 ms),
+  an erratic game's delay is capped, and one log line every 5 s says where the
+  latency comes from.
+- **1.2.1**: the Advanced VTF Filter (Vector Trail Fill) for the halo around a
+  moving character; retired in 1.3 by Motion R.A.N.G.E.
+- **1.2**: one engine, On or Off, where the old Zero's best ideas (the camera,
+  the HUD, the wipe) live in the dense flow; x3 and x4 capped by the refresh;
+  no latency wells (Gears of War 3 at x4: 74.7 ms). **1.2g** adds the HUD
+  layer for hosts that see how the game draws its HUD.
+- **1.1**: two engines, the layered Zero (RC7) and the dense-flow ReallyZero;
+  any picture size; scene cuts; the `HudPlanes` path. The layered Zero stays in
+  the code as `Mode::kZero`: up to 213 dispatches per frame, three to five
+  times ReallyZero's cost, and a work of art.
+- **1.0 to 1.0.4**: the first engine measured against ground truth, and the
+  presenter: its own repository folder and a portable host kit, phase
+  recovery for games on their own clock, pacing switches for hosts, lower
+  latency below 30 fps, and a build guard.
+- **V1** (August 2026): block motion, a confidence value and a blend; kept in
+  the history.
 
-Less latency, from the presenter alone (the engine is the same as 1.2.1):
+Each release's full notes are in its
+[GitHub release](https://github.com/hy300leosquizz-ctrl/ZeroFG/releases).
 
-- **A game at half the refresh** (30 fps x2 on 60 Hz) no longer keeps its
-  outputs one vsync late for good: the presenter sheds that lag as soon as
-  the next output can make an earlier vsync. on ARMSX2, with a game locked at
-  30 fps, the game's frame reached the screen in 78.5 ms instead of 91 (median).
-- **A game near the refresh** (55-60 fps x2 on 60 Hz, where not every
-  generated frame fits): a generated frame gives its vsync to the real frame
-  after it instead of pushing it later. 74 → 57 ms (median), and the real
-  frames are no longer dropped.
-- **An erratic game** (frames of 20 and 30 ms in turn): the presenter's delay
-  is capped at 60 ms, a 20 fps game's need, and a backlog the screen can never
-  drain is cut. A generated frame that keeps pushing its real frame a vsync
-  late is skipped, and if a real frame still reaches the screen more than 5
-  vsyncs after its time, the generated frames wait a moment so the queue
-  drains. The worst frames of a broken Daytona USA went from 169 to 130 ms.
-- **One line every 5 s in the host's log** with the refresh, the delay and
-  what it needs, the frames shown, and the real frames' age on screen, so a
-  user's log says where the latency comes from.
+## Open research, under MIT
 
-*Adjustment after the tag (main):* the presenter hands each frame to its
-output stage early enough for the vsync at its time, instead of one or two
-vsyncs later. ARMSX2, Resident Evil 4 x2 at 120 Hz: 71 → about 59 ms from
-the game's frame to the screen (median).
+Two pieces of ZeroFG's research are released on their own under the **MIT
+license**, free for any project, open or closed, with the ZeroFG name optional:
 
-## What's new in 1.2.1
+- **RC4** ([`legacy/rc4`](legacy/rc4/)): the block-search engine that came
+  before the dense flow, as a standalone Vulkan library with readable GLSL
+  shaders, usable whole or piece by piece. In its last lab round, at 1280 x 720
+  on the Adreno 840, it took 2.02 ms per generated frame, 1.42 ms in its Eco
+  profile.
+- **BacterIA** ([`legacy/bacteria`](legacy/bacteria/)): the HUD micro-CNN that
+  taught S.H.I.E.L.D. The PyTorch and ONNX models, the raw FP32 and FP16
+  weights with their layout, a reference runner and conformance vectors, for
+  anyone who wants to run it, port it or train past it.
 
-A small improvement: the **Advanced VTF Filter** (Vector Trail Fill). When a
-character crosses a moving background, the pixels it uncovers exist in only
-one of the two real frames, so no motion fits them. Every frame generator
-shows a halo there; ZeroFG 1.2.0 showed a soft blob that stood out in motion.
-1.2.1 picks the background's motion around the edge and fills those pixels
-with a short trail along it, taken from both frames, so the halo reads as the
-background's motion blur instead of a blob. It applies only where the moving
-side and the still side sit on opposite sides of the edge and the texture
-agrees, and the fill stays within the colours of its neighbourhood. The flow
-is also guided by colour at motion edges, so its blocks follow the object's
-outline. The cost is about the same: within 0.1 ms on the Adreno 840 at x2
-and x4.
-
-## What's new in 1.2
-
-- **One engine, On or Off.** No modes to choose: what we learned in the old
-  Zero now lives in the dense-flow engine, at the cost of the 1.1 ReallyZero
-  (see [A word about the old Zero](#a-word-about-the-old-zero)).
-- **x3 and x4.** The presenter caps the factor by what the screen can show (x4
-  from 30 fps is x2 on a 60 Hz screen, x3 at 90 Hz), so a refresh drop never
-  queues frames it cannot show.
-- **No latency wells.** When the factor times the game's rate equals the
-  refresh (x4 at 30 on 120 Hz), delays used to pile up. Not anymore: Gears of
-  War 3 at x4 on the Adreno 840 averaged 74.7 ms from the game's frame to the
-  screen, with the display moving between 120, 90 and 60 Hz.
-
-**1.2g** is 1.2 for hosts that see how the game draws its HUD (ARMSX2's
-ZeroGS, from the PS2's GS): the HUD layer (`HudPlanes`) now runs on every
-generated frame of x2, x3 and x4. The first frame of a pair takes the still
-HUD out of both real frames; the others reuse it and only put it back. On the
-Adreno 840 that is 5-15 % at x2 and 1-3 % for a whole x4 pair, for up to
-1.4 dB more on the HUD where the camera moves under it. Without HUD planes it
-is 1.2.0, frame for frame.
-
-## How 1.2 compares
-
-### 30 -> 60, the real case
-
-A 30 fps game shown at 60. We take frames from 60 fps gameplay videos, give the
-generators every other frame and measure against the real one they skipped.
-Each cell is **PSNR / HF/GT**: PSNR in dB, higher is better, best of each row in
-bold; HF/GT is how much fine detail survives (1.0 is all of it, below is
-softer, above 1 is dirt). Same pairs for everyone; LSFG 3.1 runs its own
-shaders from the user's Lossless.dll in the same harness.
-
-| Clip (30 -> 60) | ZeroFG 1.2 | ReallyZero 1.1 | Zero 1.1 | LSFG 3.1 |
-| --- | --- | --- | --- | --- |
-| Spider-Man 2 (web 4K60, 720p) | **21.11** / 0.49 | 20.77 / 0.54 | 21.08 / 0.46 | 20.97 / 0.44 |
-| Uncharted 4 (web 4K60, 720p) | **20.65** / 0.38 | 20.40 / 0.42 | 20.55 / 0.40 | 20.39 / 0.44 |
-| Forza Horizon 5 (web 4K60, 720p) | **21.87** / 0.50 | 21.78 / 0.51 | 21.70 / 0.45 | 21.65 / 0.38 |
-| Arkham Knight (web 4K60, 1080p) | 28.07 / 0.87 | 28.03 / 0.87 | **28.17** / 0.76 | 27.94 / 0.64 |
-| Arkham Knight (web 4K60, 720p) | **28.65** / 0.76 | 28.62 / 0.75 | 28.59 / 0.67 | 28.49 / 0.60 |
-| Arkham Knight, One Man Army (web 1080p60, 720p) | **31.74** / 0.83 | 31.65 / 0.83 | 31.40 / 0.79 | 31.61 / 0.72 |
-
-ZeroFG 1.2 is ahead of LSFG 3.1 and ReallyZero 1.1 on all six clips and of
-Zero 1.1 on five, and keeps more fine detail than LSFG 3.1 on five of six.
-Pairs where each falls more than 0.5 dB behind 1.2: LSFG 3.1 160, Zero 1.1
-121, ReallyZero 1.1 32.
-
-### 15 -> 30, the stress test
-
-The same on 30 fps sources (Arkham City, God of War II, Katamari Damacy, a
-Rayman transition, a reel of scene cuts): twice the motion. ZeroFG 1.2 is ahead
-of ReallyZero 1.1 and Zero 1.1 on all seven clips and of LSFG 3.1 on five
-(level on two). Largest gaps: a fast Arkham City pan (25.14 against LSFG's
-24.69) and the Rayman wipe (20.04 against 19.36).
-
-### The raycaster
-
-Our lab renders the true middle frame itself: 15 scenes built to break frame
-generation (fine grain under a fast pan, wires, occluders, a HUD over motion,
-periodic textures, blinking light, a rolling Katamari ball, sparks), 16 pairs
-each at 1280 x 720. Sum over the 15: **ZeroFG 1.2 421.0 dB**, ReallyZero 1.1
-418.1, Zero 1.1 408.8, LSFG 3.1 390.2; first on 8 of 15. Zero 1.1 still leads
-blinking light and the HUD over motion; LSFG 3.1 leads occluders and dirt.
-
-## A word about the old Zero
-
-The layered Zero of 1.1 was the most ambitious thing we built: surfaces that
-move as a whole, its own motion for the nearest object, a screen layer,
-occlusion mattes, a judge handing regions back to a dense picture. Up to 213
-GPU dispatches per generated frame, and a lot of careful work to fit it on a
-phone. It was a work of art.
-
-It also became its own obstacle. Every layer added a way to be wrong, every
-fix another rule, and its cost (three to five times ReallyZero's, out of reach
-on an Adreno 650) bought less and less. So 1.2 keeps its three best ideas, the
-camera, the HUD and the wipe, and lets the rest go. Its code stays here as
-`Mode::kZero`, for anyone who wants to see how far a layered generator on a
-phone can go.
+The rest of ZeroFG keeps its dual Apache-2.0 / GPL-2.0-or-later license.
 
 ## The presenter
 
-In 1.2 the ZeroFG Independent Presenter generates x2, x3 or x4
+The ZeroFG Independent Presenter generates x2, x3 or x4
 (`zerofg_multiplier`), capped by what the display refresh holds, and drains
 the latency wells of one output per refresh (`zerofg_mfg_tick_retire`, on). It
 carries the scene-cut mark (`content_break`) with the frame and generates
@@ -206,7 +210,6 @@ nothing across it. Measured in play on the Adreno 840:
 | --- | --- | --- |
 | Xendroid+, Gears of War 3 at x4: from the game's frame to the screen | wells of 120-200 ms | 74.7 ms average, no wells, the display at 120, 90 and 60 Hz (1.2) |
 | PPSSPP, Naruto at 30 -> 60: refreshes per frame | uneven 1-3 | an even 2 · 2 (1.0.4) |
-| ARMSX2, Resident Evil 4: from the game's frame to its target | | about 13 ms sooner, 0-3 % of generated frames late (1.0.4) |
 | XenDroid, Arkham City under a 30 fps cap: intervals at two refreshes | 38 % | 79-89 % (1.0.4) |
 | XenDroid, Arkham City with the GPU 95-99 % busy: the frame copy | 40-170 ms | 1.3 ms, ZeroFG's device at high priority (1.0) |
 | XenDroid, Modern Warfare 3 capped at 40: lag, ~80 fps on screen | 70 ms | 55 ms (1.0.2) |
@@ -264,7 +267,7 @@ Or let CMake fetch it:
 include(FetchContent)
 FetchContent_Declare(zerofg
   GIT_REPOSITORY https://github.com/hy300leosquizz-ctrl/ZeroFG.git
-  GIT_TAG v1.2.2)
+  GIT_TAG v1.3.0)
 FetchContent_MakeAvailable(zerofg)
 target_link_libraries(my_host PRIVATE zerofg::zerofg)
 ```
@@ -273,126 +276,10 @@ Built and checked on Windows (clang, llvm-mingw) and Android (NDK r29,
 arm64-v8a). The presenter builds in any Android host through
 [`host/portable`](host/portable/), whose README lists what a host has to do.
 
-ZeroFG 1.2 has been runtime-validated in games on the Adreno 840 (Xendroid+,
+ZeroFG 1.2 and 1.3 have been runtime-validated in games on the Adreno 840 (Xendroid+,
 x2 to x4); its engine is also timed on the Adreno 650 and checked against
 ground truth on a Radeon Vega in the laboratory.
 
-## By the numbers
-
-Two months, August to October 2026: 736 commits, more than 137,000 lines
-written and 64,000 rewritten away, about 64,000 lines of original code (the
-engines from RC1 to Zero, the presenter, and a laboratory that tests the engine
-against ground truth) and 34,000 lines of engineering notes.
-
-## From V1 to 1.0
-
-V1 (August 2026) was the first engine that worked: block motion, a confidence
-value and a blend. It produced real frames and strong ghosting, and it had no
-presenter at all. It stays in this repository's history. 1.0 replaces all of
-it: a new motion estimator verified at full resolution, a temporal prior, an
-exposure model, a continuity guard, a new resolve, and the presenter, measured
-against ground truth in the laboratory and in play.
-
-## What's new in 1.1
-
-Two new engines, under the same two names:
-
-- **Zero is now a layered engine** (RC7): surfaces, the nearest moving object
-  and a screen layer over a dense-flow picture, with a judge that takes regions
-  back where the layers disagree. It leads when the camera moves: on a Shadow
-  of the Colossus camera pan, 36.67 dB against ReallyZero's 34.32 and LSFG
-  3.1's 31.1 (the same pairs, the same ruler).
-- **ReallyZero is now a dense optical flow** with a cleanup pass: the cheapest
-  ZeroFG yet (0.94 ms at 1280 x 896 on the Adreno 840), and close to Zero
-  wherever the camera holds still.
-- **The 1.0 engine (RC3) is retired.** `Mode::kZero` and `Mode::kReallyZero`
-  now create the new engines, so a 1.0 host gets them without a code change;
-  `Mode::kRC7` and `Mode::kDenseFlow` name the same engines.
-- **Any picture size** from 64 x 64 to 16384 x 16384, no cell grid to fit.
-- **Scene cuts.** Both engines show the later frame whole across a cut, and a
-  host that knows where its cuts are can tell the presenter
-  (`content_break`, see [INTEGRATION.md](INTEGRATION.md#6-pace)).
-- **The HUD path** (`HudPlanes`): a host that sees how the game draws its HUD
-  hands it over, and it stays crisp and in place over a moving world: up to
-  6 dB more on the HUD in our PS2 measurements. ARMSX2's ZeroGS mode draws it
-  from the PS2's GS ([INTEGRATION.md](INTEGRATION.md#4b-the-hud-optional)).
-
-## What's new in 1.0.4
-
-The engine is unchanged; this release is the presenter's pacing, from the
-hosts that cannot pull their game's frames
-([details](host/presenter/README.md#what-changed-in-104)):
-
-- **Phase recovery.** A game on its own clock (an emulator's frame limiter,
-  not one the host can pull) no longer drifts the output calendar away from it.
-  Before, at 30 -> 60 that drift showed as uneven 1-3 refresh pairs, a
-  generated frame next to its real one. The presenter now measures the game's
-  period from its frame times. It brings a calendar that fell behind back to a
-  small cushion above the depth it needs, and drains one far ahead through the
-  rate, without skipping anything.
-- **Measured** on the Adreno 840 in PPSSPP (PSP), ARMSX2 (PS2) and XenDroid
-  (Xbox 360):
-  - a PSP game at 30 -> 60 is back to even pairs;
-  - a PS2 game shows its frames about 13 ms sooner;
-  - an Xbox 360 game under a 30 fps cap went from 38 % to 79-89 % of intervals
-    at two refreshes.
-- **Pacing tools for hosts.** Every host differs: who sets the frame clock, the
-  copy, what else is on the screen. Pacing has to be measured again on each
-  one. The presenter's switches are now settings a host can change after
-  measuring: phase recovery, the free output, the vsync quantizer and an
-  optional tight vsync reach, which is off by default. The
-  [presenter README](host/presenter/README.md#tuning-a-hosts-pacing) lists them
-  with how to measure.
-
-## What's new in 1.0.3
-
-The engine is unchanged (the same as 1.0.2); this release is for hosts:
-
-- **The presenter is ZeroFG's own.** The ZeroFG Independent Presenter lives in
-  [`host/presenter`](host/presenter/), and [`host/portable`](host/portable/)
-  stands in for the few Xenia-shaped types it includes, so the presenter, its
-  egress and the device handoff build unchanged in any Android host.
-  XenDroid's own integration moved to [`host/xendroid`](host/xendroid/), as an
-  example host.
-- **A second host: ARMSX2 (PS2).** A 60 fps game shown at 120 fps on a 120 Hz
-  phone, switched on and off in game. The kit's README lists what a host has
-  to do that the presenter does not tell you.
-- **No Vulkan SDK needed to build.** The shaders ship compiled
-  (`shaders/prebuilt`); the SDK's tools are only needed to change them.
-- **A host-chosen handoff publish depth** (`SetPublishDepth`, 1 by default), for
-  a Source that runs ahead of its GPU.
-
-## What's new in 1.0.2
-
-The engine is unchanged; this release is the reference host's pacing
-([details](host/presenter/README.md#what-changed-in-102)):
-
-- **The output follows the game's real rate.** The presenter's clock follows
-  the average of the game's last frames, measured without the time the game
-  spent waiting on ZeroFG, and runs a little faster while frames sit deeper
-  than needed. A game that alternates 33 and 50 ms frames used to leave the
-  clock stuck, with about half a second of delay in Arkham City.
-- **Fewer stutters when the frame rate changes.** When the clock changes pace,
-  the new timing starts where the next real frame can actually go, instead of
-  leaving a slot nothing fills.
-- **Guest pacing in the emulator host**: a late game frame gets its vblank at
-  once, and a game frame rate cap gives a GPU-bound game's frame generation
-  room to work (Modern Warfare 3 at 40: the same ~80 fps on screen, 70 -> 55 ms
-  of lag). A patch to XenDroid's GPU code, in `host/xendroid/xendroid_glue/`.
-
-## What's new in 1.0.1
-
-- **Lower latency and a steadier cadence below 30 fps**, in the presenter:
-  the presentation can run a few refreshes ahead to drain accumulated delay,
-  the game's wait for its own GPU no longer counts as backpressure, and the
-  pre-priority operating point is off
-  ([details](host/presenter/README.md#what-changed-in-101)).
-- **Any picture size.** A picture the cell grid does not divide runs padded to
-  the next one it does (Halo 3, 1152 x 640); a tiled picture is bit-identical
-  to 1.0.
-- **A build guard** in the reference host: a driver that crashes compiling
-  ZeroFG's pipelines runs Compat at the next launch, and ZeroFG turns off
-  after a second crash.
 
 ## Support ZeroFG
 
@@ -420,9 +307,6 @@ AI-generated analysis, designs, code and documentation are engineering inputs. F
 
 ## License
 
-The [historical RC4 engine](legacy/rc4/README.md) is available as an independent package.
-Its [MIT license](legacy/rc4/LICENSE) applies exclusively to the files under `legacy/rc4/`.
-
 Dual-licensed: you may use ZeroFG under the **Apache License, Version 2.0**
 ([`LICENSE`](LICENSE)) or under the **GNU General Public License, version 2 or
 (at your option) any later version** ([`LICENSE-GPL-2.0`](LICENSE-GPL-2.0)), at
@@ -437,6 +321,10 @@ is dual-licensed the same way, with no additional terms or conditions.
 
 Bringing ZeroFG into your project? [`ATTRIBUTION.md`](ATTRIBUTION.md) has a
 ready-to-paste notice and says what each license asks of you.
+
+The standalone packages in [`legacy/rc4`](legacy/rc4/) and
+[`legacy/bacteria`](legacy/bacteria/) are under the MIT license instead, each
+with its own `LICENSE` and `THIRD_PARTY_NOTICES.md`.
 
 Three files keep Xenia's BSD 3-Clause license, which goes with either option
 ([`LICENSE-Xenia`](host/xendroid/LICENSE-Xenia)): in `host/xendroid/`,

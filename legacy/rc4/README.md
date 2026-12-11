@@ -1,49 +1,130 @@
-# RC4 independente
+# Standalone RC4
 
-Este motor deriva do RC4 histÃ³rico do ZeroFG, uma geraÃ§Ã£o de interpolaÃ§Ã£o baseada em busca por blocos, descontinuada em favor de outra arquitetura. Ele gera um quadro sintÃ©tico no meio de dois quadros reais. O motor e os shaders podem ser utilizados em conjunto ou como peÃ§as independentes, inclusive em combinaÃ§Ã£o com o DD-FG. A contribuiÃ§Ã£o Ã© oferecida sob a licenÃ§a [MIT](LICENSE), com a atribuiÃ§Ã£o histÃ³rica indicada em [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). O aviso legal acompanha o cÃ³digo reaproveitado conforme a licenÃ§a. A marca ZeroFG Ã© opcional no produto. A distribuiÃ§Ã£o Ã© independente de futuras versÃµes.
+This engine derives from ZeroFG's historical RC4, a frame interpolation engine
+built on block search that was discontinued in favour of another architecture.
+It generates one synthetic frame in the middle of two real frames. The engine
+and its shaders can be used together or as independent pieces, including in
+combination with other frame generators. It is offered under the
+[MIT](LICENSE) license, with the historical attribution given in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The legal notice goes with
+any reused code as the license asks. The ZeroFG name is optional in your
+product. This distribution is independent of future ZeroFG versions.
 
-## Compilar
+## Building
 
-Ã‰ preciso CMake 3.22+, compilador C++20, Python 3, cabeÃ§alhos Vulkan e as ferramentas `glslangValidator` e `spirv-opt`. Use o Vulkan SDK ou indique as ferramentas no PATH e os cabeÃ§alhos em `RC4_VULKAN_INCLUDE`.
+You need CMake 3.22+, a C++20 compiler, Python 3, Vulkan headers and the
+`glslangValidator` and `spirv-opt` tools. Use the Vulkan SDK, or put the tools
+on `PATH` and point `RC4_VULKAN_INCLUDE` at the headers.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DRC4_BUILD_EXAMPLE=ON
 cmake --build build --config Release
 ```
 
-Em um projeto CMake, use `add_subdirectory` e vincule `rc4::engine`. O alvo de exemplo compila [examples/record_pair.cc](examples/record_pair.cc), um trecho para encaixar no host que jÃ¡ tem imagens e um command buffer Vulkan. A biblioteca resolve funÃ§Ãµes Vulkan pelo `vkGetInstanceProcAddr` informado pelo host. O build compila os GLSL legÃ­veis para SPIR-V e gera os cabeÃ§alhos no diretÃ³rio de build.
+In a CMake project, use `add_subdirectory` and link `rc4::engine`. The example
+target builds [examples/record_pair.cc](examples/record_pair.cc), a snippet for
+a host that already has images and a Vulkan command buffer. The library
+resolves Vulkan functions through the `vkGetInstanceProcAddr` the host passes
+in. The build compiles the readable GLSL to SPIR-V and generates the headers in
+the build directory.
 
-## Perfis
+## Profiles
 
-| Perfil | ParÃ¢metros | ProveniÃªncia |
+| Profile | Parameters | Provenance |
 | --- | --- | --- |
-| Completo, padrÃ£o | `Grid::kFull`, `Refinement::kFull`, `SlimBlock::kB4`, `Fallback::kBlend` | 64 cÃ©lulas no eixo maior, 4 passadas finas, `fb=1+dirtgpu=2`. Base das rodadas de RC4. |
-| Eco | Como Completo, com `Grid::kEco` | 32 cÃ©lulas no eixo maior, `l0side=32`. |
-| RC4 congelado | Como Completo, com `Fallback::kContinuity` | A versÃ£o de Ã©poca que manteve o fallback `fb=4` do RC3 com o Slim. |
-| Refinamento reduzido | `Refinement::kReduced` | Duas passadas finas, `fine=2`. A configuraÃ§Ã£o histÃ³rica Lite com Slim foi medida com B4 e B8 e proteÃ§Ã£o ligada. |
-| Slim B8 | `SlimBlock::kB8` | Um rÃ³tulo por bloco de 8Ã—8. B4 usa 4Ã—4. O box dos dois Ã© de 5Ã—5. `protect_static_and_border = true` ativa a proteÃ§Ã£o histÃ³rica `dirtprot=7`. |
+| Full, the default | `Grid::kFull`, `Refinement::kFull`, `SlimBlock::kB4`, `Fallback::kBlend` | 64 cells on the long axis, 4 fine passes, `fb=1+dirtgpu=2`. The base of the RC4 rounds. |
+| Eco | As Full, with `Grid::kEco` | 32 cells on the long axis, `l0side=32`. |
+| Frozen RC4 | As Full, with `Fallback::kContinuity` | The version of the time that kept RC3's `fb=4` fallback with Slim. |
+| Reduced refinement | `Refinement::kReduced` | Two fine passes, `fine=2`. The historical Lite configuration with Slim was measured with B4 and B8 and protection on. |
+| Slim B8 | `SlimBlock::kB8` | One label per 8×8 block; B4 uses 4×4. Both use a 5×5 box. `protect_static_and_border = true` turns on the historical `dirtprot=7` protection. |
 
-No fallback `kBlend`, os pixels sem warp confiÃ¡vel recebem a mistura 50/50 no mesmo ponto da tela. `kContinuity` usa a correlaÃ§Ã£o do par para modular essa mistura em direÃ§Ã£o a B. O guard de corte pode manter B nos dois perfis. Trate outras combinaÃ§Ãµes de grade, refinamento, bloco, proteÃ§Ã£o e fallback como experimentais. A economia de cada ajuste depende da carga, da resoluÃ§Ã£o e do driver.
+With the `kBlend` fallback, pixels without a reliable warp get the 50/50 blend
+at the same screen position. `kContinuity` uses the pair's correlation to lean
+that blend towards B. The cut guard can keep B in both profiles. Treat other
+combinations of grid, refinement, block, protection and fallback as
+experimental. What each setting saves depends on the load, the resolution and
+the driver.
 
-Na rodada histÃ³rica a 1280Ã—720, em cenas sintÃ©ticas na Adreno 840 com o driver de estoque, os tempos GPU por quadro sintÃ©tico foram **2,020 ms** no RC4 Completo, **1,421 ms** no Eco e **1,659 ms** no RC3 daquela rodada. A mediÃ§Ã£o usava a bancada histÃ³rica. A geometria do host, o driver, os clocks e a disputa com o restante da GPU influenciam os tempos.
+In the historical round at 1280×720, on synthetic scenes on the Adreno 840 with
+the stock driver, the GPU time per synthetic frame was **2.020 ms** for Full
+RC4, **1.421 ms** for Eco and **1.659 ms** for the RC3 of that round. Those
+numbers come from the historical test bench; the host's geometry, the driver,
+the clocks and contention with the rest of the GPU all change them.
 
-## Contrato Vulkan
+## Vulkan contract
 
-- Use Vulkan 1.3 com `synchronization2` e `shaderStorageImageExtendedFormats` habilitados. O D0p precisa de um grupo com 1024 invocaÃ§Ãµes no eixo X. Confira tambÃ©m os limites de 128 bytes de push constants, 15 bindings de storage buffer por estÃ¡gio/conjunto (layout D4) e a capacidade de memÃ³ria compartilhada para os shaders. O caminho Compat funciona com FP32, reduÃ§Ã£o em memÃ³ria compartilhada e Catmullâ€“Rom por shader. O caminho Modern pode usar float16 em D5, subgroup fixo de 64 quando compatÃ­vel e amostragem cÃºbica se o host jÃ¡ habilitou a capacidade. Use `Backend::kCompat` para comparar saÃ­das.
-- As entradas A (anterior) e B (atual) sÃ£o imagens 2D de cor da mesma geometria fÃ­sica e formato, com views de uma camada e mip 0 correspondendo Ã  imagem e `VK_IMAGE_USAGE_SAMPLED_BIT`. Para crop ou padding, use `VK_FORMAT_A2B10G10R10_UNORM_PACK32`. No caminho alinhado tambÃ©m se aceitam formatos com amostragem linear suportada, sujeitos a `Resize`. O host define a interpretaÃ§Ã£o de cor das views. A estimaÃ§Ã£o usa luma Rec.709 e o modelo de exposiÃ§Ã£o participa das decisÃµes.
-- Chame `Resize` com o tamanho **ativo** da imagem e o formato de saÃ­da. Um `ActiveRect` vazio usa a imagem inteira. A e B devem usar o mesmo retÃ¢ngulo. O crop traduz a origem para (0,0) e repete a Ãºltima coluna e linha no padding atÃ© uma extensÃ£o que comporta a grade inteira. Imagens jÃ¡ adequadas passam direto. A regiÃ£o de saÃ­da tem a extensÃ£o ativa e comeÃ§a em (0,0).
-- A saÃ­da usa uma imagem distinta. Em RGB10A2 com storage e geometria alinhada, a escrita Ã© direta. Para saÃ­da de outro formato, sem storage ou com padding, o core grava RGB10A2 interno e usa blit para a imagem do host, que precisa de `VK_IMAGE_USAGE_TRANSFER_DST_BIT` e suporte de formato. O host entrega o layout corrente e recebe a saÃ­da no mesmo layout informado. A Ãºnica fase de sÃ­ntese Ã© 0,5.
-- O host fornece o device, as capacidades habilitadas, os layouts vÃ¡lidos, um command buffer em gravaÃ§Ã£o e as dependÃªncias externas. O core pÃµe barreiras entre seus prÃ³prios passes. O host controla submissÃ£o, fila, propriedade de imagens, semÃ¡foros, fences e apresentaÃ§Ã£o. Mantenha entradas, saÃ­da e o interpolador vivos enquanto seus comandos estiverem em voo. Use um contexto por slot em voo e espere sua conclusÃ£o antes de reutilizÃ¡-lo ou antes de chamar `Resize` ou destruir o interpolador.
-- Grave e execute os pares na mesma ordem, em uma fila ordenada. O histÃ³rico Ã© compartilhado entre slots. Para pares rolantes, use um nÃºmero crescente em `Image::sequence`, com o mesmo identificador para B de um par e A do prÃ³ximo, e mantenha o mesmo intervalo entre identificadores. Use 0 quando a identidade for desconhecida ou para quebrar a continuidade. Evite gravar um par que o host possa abandonar apÃ³s a chamada. Em caso de falha, o host pode apresentar um quadro real.
+- Use Vulkan 1.3 with `synchronization2` and `shaderStorageImageExtendedFormats`
+  enabled. D0p needs a workgroup of 1024 invocations in X. Also check the
+  128-byte push constant limit, 15 storage buffer bindings per stage and set
+  (the D4 layout) and the shared memory the shaders need. The Compat path works
+  with FP32, shared-memory reductions and Catmull–Rom in the shader. The Modern
+  path can use float16 in D5, a fixed subgroup of 64 where supported, and cubic
+  sampling if the host has already enabled it. Use `Backend::kCompat` to
+  compare outputs.
+- Inputs A (previous) and B (current) are 2D colour images of the same physical
+  geometry and format, with single-layer, mip 0 views matching the image and
+  `VK_IMAGE_USAGE_SAMPLED_BIT`. For crop or padding, use
+  `VK_FORMAT_A2B10G10R10_UNORM_PACK32`. On the aligned path, formats with
+  supported linear sampling are also accepted, subject to `Resize`. The host
+  defines the colour interpretation of the views. Estimation uses Rec.709 luma,
+  and the exposure model takes part in the decisions.
+- Call `Resize` with the image's **active** size and the output format. An
+  empty `ActiveRect` uses the whole image. A and B must use the same rectangle.
+  The crop moves the origin to (0,0) and repeats the last column and row as
+  padding up to an extent that holds the whole grid. Images that already fit
+  pass straight through. The output region has the active extent and starts at
+  (0,0).
+- The output uses a separate image. For RGB10A2 with storage and an aligned
+  geometry, the engine writes it directly. For another output format, without
+  storage or with padding, the core writes an internal RGB10A2 image and blits
+  it to the host's image, which needs `VK_IMAGE_USAGE_TRANSFER_DST_BIT` and
+  format support. The host passes the current layout and gets the output back
+  in that same layout. The only synthesis phase is 0.5.
+- The host provides the device, the enabled features, valid layouts, a command
+  buffer in the recording state and the external dependencies. The core puts
+  barriers between its own passes. The host controls submission, the queue,
+  image ownership, semaphores, fences and presentation. Keep inputs, output and
+  the interpolator alive while their commands are in flight. Use one context
+  per in-flight slot and wait for it to complete before reusing it, calling
+  `Resize` or destroying the interpolator.
+- Record and execute pairs in the same order, on an ordered queue. History is
+  shared between slots. For rolling pairs, use an increasing number in
+  `Image::sequence`, the same identifier for one pair's B and the next pair's
+  A, with the same step between identifiers. Use 0 when the identity is unknown
+  or to break continuity. Avoid recording a pair the host may abandon after the
+  call. On failure, the host can present a real frame.
 
-## Pipeline e reuso
+## Pipeline and reuse
 
-`Crop â†’ D0p â†’ D0 â†’ D1 â†’ D2a/D2b â†’ D0a/D0b â†’ D4c (voto, custo, escolha) â†’ D4 Ã— 4/2 â†’ D3 â†’ D5 â†’ Slim (rÃ³tulos, mÃ¡scara, aplicaÃ§Ã£o)`.
+`Crop → D0p → D0 → D1 → D2a/D2b → D0a/D0b → D4c (vote, cost, pick) → D4 × 4/2 → D3 → D5 → Slim (labels, mask, apply)`.
 
-- **D0p** ajusta ganho e viÃ©s de A para comparaÃ§Ã£o com B e exporta correlaÃ§Ã£o e medidas de textura. Pode ser reaproveitado para verificar exposiÃ§Ã£o e continuidade sem o restante do estimador.
-- **D0, D1, D2, D4c e D4** estimam o movimento. D0 constrÃ³i trÃªs nÃ­veis R8; D1 busca correspondÃªncias no grosso; D2 refina atÃ© L0. D0a e D0b fornecem a malha de amostras de A e a luma de B para a verificaÃ§Ã£o fina. D4c fornece duas candidatas globais por translaÃ§Ã£o. D4 testa vizinhos, zero, globais e histÃ³rico, verifica a janela local e refina em subpixel. O custo fino Ã© SAD na malha de luma 4Ã—4, com suporte propagado de cÃ©lulas confiantes.
-- **D3** prepara o campo para reconstruÃ§Ã£o, calcula a confianÃ§a e preenche os contadores de continuidade e o histÃ³rico. Um registro do campo final Ã© um `vec4` std430 por cÃ©lula, em ordem linha a linha. `xy` Ã© deslocamento **A â†’ B** em pixels da imagem de trabalho, com X Ã  direita e Y abaixo. `z` Ã© confianÃ§a e `w` Ã© cobertura. Em D5, os dois warps no ponto intermediÃ¡rio consultam A em `p âˆ’ v/2` e B em `p + v/2`. O campo descreve deslocamento de par inteiro, nÃ£o velocidade por segundo.
-- **D5** combina hipÃ³teses locais, avalia o acordo fotomÃ©trico e escolhe warp ou fallback. A compensaÃ§Ã£o de exposiÃ§Ã£o afeta a comparaÃ§Ã£o, e a cor final conserva a exposiÃ§Ã£o dos reais. O resultado anterior Ã  limpeza Ã© uma imagem RGB10A2.
-- **Slim** pode ser usado como filtro separado se o host fornecer A/B, a imagem RGB10A2 a filtrar e um campo com a convenÃ§Ã£o de D3. Em cada BÃ—B, testa atÃ© cinco hipÃ³teses contra a imagem sintetizada. A mÃ¡scara R8 reflete mudanÃ§as de rÃ³tulo; na aplicaÃ§Ã£o, os pixels marcados misturam a cor original com o box 5Ã—5 de nove taps. A borda e a estrutura estÃ¡tica sÃ£o protegidas se `dirtprot=7`. Isso Ã© uma heurÃ­stica local de dois quadros.
+- **D0p** fits A's gain and bias for comparison with B and exports correlation
+  and texture measures. It can be reused to check exposure and continuity
+  without the rest of the estimator.
+- **D0, D1, D2, D4c and D4** estimate the motion. D0 builds three R8 levels; D1
+  searches for matches on the coarse level; D2 refines down to L0. D0a and D0b
+  provide A's sample lattice and B's luma for the fine check. D4c provides two
+  global translation candidates. D4 tests neighbours, zero, the globals and
+  history, checks the local window and refines to subpixel. The fine cost is
+  SAD on the 4×4 luma lattice, with support propagated from confident cells.
+- **D3** prepares the field for reconstruction, computes confidence and fills
+  the continuity counters and history. A record of the final field is one std430
+  `vec4` per cell, in row order. `xy` is the **A → B** displacement in pixels of
+  the working image, X to the right and Y down. `z` is confidence and `w` is
+  coverage. In D5, the two warps at the midpoint read A at `p − v/2` and B at
+  `p + v/2`. The field describes a whole pair's displacement, not a velocity
+  per second.
+- **D5** combines local hypotheses, evaluates photometric agreement and chooses
+  the warp or the fallback. Exposure compensation affects the comparison; the
+  final colour keeps the real frames' exposure. The result before cleanup is an
+  RGB10A2 image.
+- **Slim** can be used as a separate filter if the host provides A/B, the
+  RGB10A2 image to filter and a field in D3's convention. In each B×B block it
+  tests up to five hypotheses against the synthesized image. The R8 mask marks
+  label changes; when applied, marked pixels blend the original colour with a
+  nine-tap 5×5 box. The border and static structure are protected when
+  `dirtprot=7`. It is a local two-frame heuristic.
 
-O contrato de cada mÃ³dulo estÃ¡ em [SHADER_INTERFACE.md](SHADER_INTERFACE.md). Os defaults e o encadeamento estÃ£o no dispatch de [src/rc3/rc3_context.cc](src/rc3/rc3_context.cc).
+Each module's contract is in [SHADER_INTERFACE.md](SHADER_INTERFACE.md). The
+defaults and the chaining are in the dispatch in
+[src/rc3/rc3_context.cc](src/rc3/rc3_context.cc).

@@ -138,7 +138,7 @@ constexpr uint32_t kCutLevelWidth = 128;
 #define ZFG_DF_DENSE_K 1   // lab: the densification's weight exponent (1: DIS; higher: the best-matching patch dominates at motion edges)
 #endif
 #ifndef ZFG_DF_PRODUCT_DROP
-#define ZFG_DF_PRODUCT_DROP 0   // lab: product bits to clear (ZEROFG_DF_PRODUCT_DROP)
+#define ZFG_DF_PRODUCT_DROP 512   // product bits to clear (ZEROFG_DF_PRODUCT_DROP); 1.3: 512 off, the Advanced VTF Filter retired by Motion R.A.N.G.E.
 #endif
 constexpr int kProductOpts = (31 | 32 | 64 | 128 | 256 | 512) & ~(ZFG_DF_PRODUCT_DROP);  // RZ+ (2026-11-20): 32 the camera start, 64 the HUD hold, 128 the cut over the lit points; 1.2.1: 256 the flow guided by colour (shaders/df/df_common.glsl), 512 the Advanced VTF Filter (Vector Trail Fill): the halo disguised as the background's motion (shaders/df/df_halo.comp, df_clean_t.comp)
 
@@ -962,7 +962,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
         patch.p[2] = float(L.w) / float(levels_[finest_].w);
         patch.p[3] = kStartShare;
       } else if (product_) {
-        patch.p[2] = float(L.w) / float(levels_[finest_].w);   // read only by the lab's propagation (ZFG_DF_PROP_MINREL / MAXREL)
+        patch.p[2] = float(L.w) / float(levels_[finest_].w);   // Motion R.A.N.G.E.'s level range (ZFG_DF_PROP_MINREL / MAXREL)
         patch.p[3] = kStartShare;   // RZ+: the camera is the only other start on this level
       }
       // RZ+: the camera's shift (in the coarsest level's pixels) only above the three finest levels: on them a wall the camera explains

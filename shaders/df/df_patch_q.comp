@@ -94,7 +94,7 @@ void main() {
   // level's width (0: no camera word this pair). A fast pan outruns the search's reach and RZ crossfaded A and B (Arkham 1 +1.25 dB).
   const bool cam = (DF_PRODUCT_OPTS & 32) != 0 && pc.c.w > 0 && c_pad[0] != 0u;
 #ifndef ZFG_DF_PROP
-#define ZFG_DF_PROP 0
+#define ZFG_DF_PROP 1   // 1.3 Motion R.A.N.G.E.: the neighbours' motions as starts (0 turns it off, 2-4 lab forms)
 #endif
 #ifndef ZFG_DF_PROP_R
 #define ZFG_DF_PROP_R 12.0

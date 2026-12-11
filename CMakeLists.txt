@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(zerofg VERSION 1.2.0 LANGUAGES CXX)
+project(zerofg VERSION 1.3.0 LANGUAGES CXX)
 
 # ZeroFG: a Vulkan frame generation engine. This builds the static library
 # `zerofg` (and the alias `zerofg::zerofg`).
@@ -115,6 +115,7 @@ if(DEFINED ZEROFG_DF_PROP)
 endif()
 # Lab (2026-12-10): ZEROFG_DF_CLIST_COUNT, the final pass counts its doubts per 8 x 8 quadrant (a byte each in the tile word) and the cleanup's list keeps a tile only where a
 # 2 x 2 group of blocks its 9 x 9 windows can lie in holds 25 or more (the picture's border tiles keep the cross). Same picture, fewer tiles.
+option(ZEROFG_DF_CLIST_COUNT "1.3 Clean S.C.O.U.T.: the cleanup list by packed quadrant counts (same picture, fewer tiles)" ON)
 set(_zerofg_cc)
 if(ZEROFG_DF_CLIST_COUNT)
   set(_zerofg_cc "-DZFG_DF_CLIST_COUNT=1")

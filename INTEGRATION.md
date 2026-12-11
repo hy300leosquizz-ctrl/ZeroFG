@@ -4,7 +4,7 @@ This page is for anyone putting ZeroFG into a Vulkan host. The whole public API
 is [`include/zerofg/zerofg.h`](include/zerofg/zerofg.h) and
 [`include/zerofg/backend_capabilities.h`](include/zerofg/backend_capabilities.h).
 Everything below runs for real in the ZeroFG Independent Presenter
-([`host/presenter/`](host/presenter/)), in XenDroid-ZeroFG and in ARMSX2.
+([`host/presenter/`](host/presenter/)) and in XenDroid-ZeroFG.
 When a step here says what to do, that code shows how we did it.
 
 ## The contract in one paragraph
@@ -20,7 +20,7 @@ never submits, never waits and never presents.
 include(FetchContent)
 FetchContent_Declare(zerofg
   GIT_REPOSITORY https://github.com/hy300leosquizz-ctrl/ZeroFG.git
-  GIT_TAG v1.2.0)
+  GIT_TAG v1.3.0)
 FetchContent_MakeAvailable(zerofg)
 target_link_libraries(my_host PRIVATE zerofg::zerofg)
 ```
@@ -163,7 +163,7 @@ others reuse it. Planes may sit anywhere in
 their images (their own `active_rect`), in any sampled colour format; the frames
 must be `A2B10G10R10_UNORM_PACK32`. A missing plane, or one that does not fit,
 makes the call exactly the one without planes: the HUD path never fails a
-frame. ARMSX2's ZeroGS mode draws the planes from the PS2's GS.
+frame. Our PS2 test host drew the planes from the GS's own draw calls.
 
 ## 5. Synchronize
 
@@ -222,7 +222,7 @@ XenDroid-ZeroFG:
 - **In an emulator, run the guest on the panel's refresh.** A guest at the
   console's 59.94 Hz on a panel that runs at ~60.1-60.2 Hz drifts in phase
   against it, and at 60 Hz (one output per refresh, x2 from 30) every drift
-  turns into latency. ARMSX2 turns its "Sync to host refresh" on by itself
+  turns into latency. Our PS2 test host turned "Sync to host refresh" on by itself
   while ZeroFG is on (the guest's speed follows the host refresh within 5 %).
   Resident Evil 4 x2 on a 60 Hz panel, real age p50 / p95: 79-101 / 90-114 ms
   without it, 74-85 / 82-92 ms with it. Don't add a phase servo on top: one
@@ -232,7 +232,7 @@ XenDroid-ZeroFG:
   compositor, a system frame cap), show fewer generated frames rather than
   making the game wait.
 - **Tell the presenter about the cuts you know.** A host that knows a frame
-  starts a new scene (ARMSX2 reads it from the GS: the frame shares few
+  starts a new scene (our PS2 test host read it from the GS: the frame shares few
   textures with the one before) sets `content_break` on that frame's
   publication, and the presenter shows it with no generated frame across the
   cut.

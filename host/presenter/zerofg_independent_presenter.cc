@@ -6329,6 +6329,17 @@ struct ZeroFGIndependentPresenter::Impl {
       }
       // No pending driver query on B. Retain ownership, fail open, then
       // explicitly drain B in shutdown before recycling these resources.
+      // Say why this slot has nothing to observe, for the next report.
+      XELOGW(
+          "ZeroFGC0: capture slot {} source={} has no observable sync_fd: "
+          "can_signal={} export_result={} export_failures={} poll_errors={} "
+          "recreate_pending={}",
+          i, residency.source_id.load(),
+          residency.completion.can_signal_sync_fd(),
+          static_cast<int>(residency.completion.last_export_result()),
+          capture_sync_fd_export_failure_total.load(std::memory_order_relaxed),
+          capture_owner_stats.sync_fd_errors,
+          residency.completion.sync_fd_recreate_pending());
       EndHostDriverOperation();
       Terminalize(TerminalReason::kTimelineQueryFailure,
                   residency.source_id.load());

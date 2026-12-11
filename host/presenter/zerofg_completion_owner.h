@@ -224,7 +224,9 @@ class ZeroFGCompletionOwner {
   // effects of a wait: the binary semaphore is unsignaled afterwards and can
   // be signaled again. On failure the semaphore keeps its signal, so it is
   // recreated before its next use, and this occupancy falls back to the
-  // timeline. An fd of -1 also takes the fallback, as C2 and D3 do.
+  // timeline. A successful export of -1 is a sync_file that has already
+  // signaled (the driver may answer so when the work finished before the
+  // export, as Mali does): this occupancy is complete, with nothing to poll.
   bool ExportSyncFd(const VulkanDevice* vulkan_device) {
     CloseSyncFd();
 #if XE_PLATFORM_APPLE
@@ -242,8 +244,16 @@ class ZeroFGCompletionOwner {
     int exported_fd = -1;
     const VkResult result = vulkan_device->vkGetSemaphoreFdKHR()(
         vulkan_device->device(), &fd_info, &exported_fd);
+    last_export_result_ = result;
     if (result == VK_SUCCESS && exported_fd >= 0) {
       sync_fd_ = exported_fd;
+      sync_fd_fallback_ = false;
+      return true;
+    }
+    if (result == VK_SUCCESS) {
+      // The export still had the side effects of a wait: the semaphore is
+      // unsignaled and needs no recreation.
+      sync_fd_signaled_ = true;
       sync_fd_fallback_ = false;
       return true;
     }
@@ -256,11 +266,12 @@ class ZeroFGCompletionOwner {
   // No sync_fd for this occupancy: it is observed through the timeline.
   void SetSyncFdFallback() { sync_fd_fallback_ = true; }
   bool sync_fd_fallback() const { return sync_fd_fallback_; }
+  VkResult last_export_result() const { return last_export_result_; }
   bool sync_fd_observable() const {
 #if XE_PLATFORM_APPLE
     return sync_point_pending_ && !sync_fd_fallback_;
 #else
-    return sync_fd_ >= 0 && !sync_fd_fallback_;
+    return (sync_fd_ >= 0 || sync_fd_signaled_) && !sync_fd_fallback_;
 #endif
   }
 
@@ -277,6 +288,9 @@ class ZeroFGCompletionOwner {
   // and POLLHUP are errors, never readiness.
   SyncFdPoll PollSyncFd() const {
 #if XE_PLATFORM_ANDROID
+    if (sync_fd_signaled_) {
+      return SyncFdPoll::kSignaled;
+    }
     if (sync_fd_ < 0) {
       return SyncFdPoll::kError;
     }
@@ -316,6 +330,7 @@ class ZeroFGCompletionOwner {
   // its number may already belong to another file.
   void AbandonSyncFd() {
     sync_fd_ = -1;
+    sync_fd_signaled_ = false;
 #if XE_PLATFORM_APPLE
     sync_point_pending_ = false;
 #endif
@@ -326,6 +341,7 @@ class ZeroFGCompletionOwner {
 #if XE_PLATFORM_APPLE
     sync_point_pending_ = false;
 #endif
+    sync_fd_signaled_ = false;
     if (sync_fd_ < 0) {
       return;
     }
@@ -349,6 +365,9 @@ class ZeroFGCompletionOwner {
   bool occupied_ = false;
   VkSemaphore sync_semaphore_ = VK_NULL_HANDLE;
   int sync_fd_ = -1;
+  // Exported as -1: a sync_file already signaled (Android only).
+  bool sync_fd_signaled_ = false;
+  VkResult last_export_result_ = VK_SUCCESS;
   bool sync_fd_fallback_ = false;
   bool sync_fd_recreate_pending_ = false;
 #if XE_PLATFORM_APPLE

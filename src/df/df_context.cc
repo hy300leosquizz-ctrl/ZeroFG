@@ -47,6 +47,11 @@
 #include "df_down.h"
 #include "df_final.h"
 #include "df_final_phase.h"
+#ifdef ZFG_DF_DIRECT_RGBA8
+#include "df_final_rgba8.h"
+#include "df_final_phase_rgba8.h"
+#include "df_clean_t_rgba8.h"
+#endif
 #include "df_patch_q.h"
 #include "df_patch_q8.h"
 #include "df_patch_sg.h"
@@ -263,6 +268,11 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
     input_format_ = input_format;
     output_format_ = output_format;
     direct_output_ = direct;
+#ifdef ZFG_DF_DIRECT_RGBA8
+    // Resize still requires the blit route. Different pictures can have different usage flags.
+    if (output_format == VK_FORMAT_R8G8B8A8_UNORM && HasOptimalFeatures(output_format, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))
+      direct_output_ = true;
+#endif
     const uint32_t needed = VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
     use_subgroup_ = backend_ != Backend::kCompat && capabilities_.subgroup_size >= 64 &&
                     (capabilities_.subgroup_min_size == 0 || capabilities_.subgroup_min_size >= 64) &&
@@ -343,7 +353,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
     }
 
     phase_ = phase;
-    if (output_or_null && Phased() && !EnsurePhasePipeline()) return Status::kVulkanError;
+    if (output_or_null && !EnsurePicturePipelines(write_direct)) return Status::kVulkanError;
     // Another phase of the pair just recorded keeps that record's pyramid banks, flow and crops.
     repeat = repeat && flow_was_ready && output_or_null != nullptr;
     if (!repeat) {
@@ -600,10 +610,23 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
     return result == VK_SUCCESS;
   }
 
-  // The final pass's phase form (MFG; its own SPIR-V, compiled with ZFG_PHASE): made on the first record off the middle, so a session that
-  // stays at x2 builds nothing new.
-  bool EnsurePhasePipeline() {
+  // Compile the phase form only on the first record off the middle. The descriptor
+  // layouts are identical, but the storage image type must match the actual target.
+  bool EnsurePicturePipelines(bool write_direct) {
     Pass& final_pass = P(Stage::kFinal);
+#ifdef ZFG_DF_DIRECT_RGBA8
+    if (write_direct && output_format_ == VK_FORMAT_R8G8B8A8_UNORM) {
+      if ((product_ || kBaseClean) && !rgba8_clean_ &&
+          !CreatePipeline(P(Stage::kClean).layout, zerofg_df_clean_t_rgba8_spv, sizeof(zerofg_df_clean_t_rgba8_spv), 0, 1, &rgba8_clean_))
+        return false;
+      if (Phased())
+        return rgba8_phase_ || CreatePipeline(final_pass.layout, zerofg_df_final_phase_rgba8_spv, sizeof(zerofg_df_final_phase_rgba8_spv), 0, FinalOpts(), &rgba8_phase_);
+      return rgba8_final_ || CreatePipeline(final_pass.layout, zerofg_df_final_rgba8_spv, sizeof(zerofg_df_final_rgba8_spv), 0, FinalOpts(), &rgba8_final_);
+    }
+#else
+    (void)write_direct;
+#endif
+    if (!Phased()) return true;
     return final_pass.phase_pipeline != VK_NULL_HANDLE ||
            CreatePipeline(final_pass.layout, zerofg_df_final_phase_spv, sizeof(zerofg_df_final_phase_spv), 0, FinalOpts(), &final_pass.phase_pipeline);
   }
@@ -851,9 +874,9 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
   }
 
   void Dispatch(VkCommandBuffer cmd, Stage stage, uint32_t set, const void* push, uint32_t push_bytes, uint32_t gx, uint32_t gy,
-                uint32_t gz = 1) {
+                uint32_t gz = 1, VkPipeline picture_pipeline = VK_NULL_HANDLE) {
     Pass& pass = P(stage);
-    dispatch_.cmd_bind_pipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, stage == Stage::kFinal && Phased() ? pass.phase_pipeline : pass.pipeline);
+    dispatch_.cmd_bind_pipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, picture_pipeline ? picture_pipeline : pass.pipeline);
     dispatch_.cmd_bind_descriptor_sets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.layout, 0, 1, &pass.sets[set + pass.stride * slot_], 0, nullptr);
     if (push_bytes) dispatch_.cmd_push_constants(cmd, pass.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push);
     dispatch_.cmd_dispatch(cmd, std::max(1u, gx), std::max(1u, gy), gz);
@@ -1068,7 +1091,15 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
     fin.c[2] = product_ ? int32_t((hud_pair_ << 1) | (first ? 1u : 0u)) : 0;
     fin.c[3] = HudBlendWord();   // the HUD rule's blend at the store (0: none; the shader reads nothing else here)
     fin.p[0] = 0.0f;  /* free: the warps are weighted by time alone (F0) */ fin.p[1] = kDisagreement; fin.p[2] = product_ ? kLoopAt640 * float(width_) / 640.0f : kLoop * float(picture_scale); fin.p[3] = Phased() ? phase_ : 1.0f;
-    Dispatch(cmd, Stage::kFinal, 0, &fin, sizeof(fin), Groups(PictureW(), 8), Groups(PictureH(), 8));
+    VkPipeline final_pipeline = Phased() ? P(Stage::kFinal).phase_pipeline : P(Stage::kFinal).pipeline;
+    VkPipeline clean_pipeline = P(Stage::kClean).pipeline;
+#ifdef ZFG_DF_DIRECT_RGBA8
+    if (write_direct && output_format_ == VK_FORMAT_R8G8B8A8_UNORM) {
+      final_pipeline = Phased() ? rgba8_phase_ : rgba8_final_;
+      clean_pipeline = rgba8_clean_;
+    }
+#endif
+    Dispatch(cmd, Stage::kFinal, 0, &fin, sizeof(fin), Groups(PictureW(), 8), Groups(PictureH(), 8), 1, final_pipeline);
     ComputeBarrier(cmd);
 
     Push tiles;
@@ -1099,7 +1130,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
     clean.c[0] = HudBlendWord();                                              // the HUD rule's blend at the store
     if (cleanup) {
       Pass& pass = P(Stage::kClean);
-      dispatch_.cmd_bind_pipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.pipeline);
+      dispatch_.cmd_bind_pipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, clean_pipeline);
       dispatch_.cmd_bind_descriptor_sets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.layout, 0, 1, &pass.sets[pass.stride * slot_], 0, nullptr);
       dispatch_.cmd_push_constants(cmd, pass.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(clean), &clean);
       cmd_dispatch_indirect_(cmd, clean_.buffer(), 0);
@@ -1143,6 +1174,12 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
   }
 
   void DestroyWorking() {
+#ifdef ZFG_DF_DIRECT_RGBA8
+    for (VkPipeline* pipeline : {&rgba8_final_, &rgba8_phase_, &rgba8_clean_}) {
+      if (*pipeline) dispatch_.destroy_pipeline(vulkan_.device, *pipeline, vulkan_.allocator);
+      *pipeline = VK_NULL_HANDLE;
+    }
+#endif
 #ifdef ZFG_DF_PROFILE
     ProfEnd();
 #endif
@@ -1191,6 +1228,9 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
   bool use_subgroup_ = false;
   bool use_quad_ = false;
   bool direct_output_ = false;
+#ifdef ZFG_DF_DIRECT_RGBA8
+  VkPipeline rgba8_final_ = VK_NULL_HANDLE, rgba8_phase_ = VK_NULL_HANDLE, rgba8_clean_ = VK_NULL_HANDLE;
+#endif
   uint32_t width_ = 0, height_ = 0;
   VkFormat input_format_ = VK_FORMAT_UNDEFINED;
   VkFormat output_format_ = VK_FORMAT_UNDEFINED;

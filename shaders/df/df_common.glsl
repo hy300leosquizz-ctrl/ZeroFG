@@ -37,7 +37,9 @@ layout(binding = 22) uniform sampler2D gradB;
 layout(binding = 23, rgba16f) uniform writeonly image2D outGA;
 layout(binding = 24, rgba16f) uniform writeonly image2D outGB;
 
-#ifdef ZFG_DF_IMAGE_OUT
+#ifdef ZFG_DF_RGBA8
+layout(binding = 20, rgba8) uniform writeonly image2D out_image;
+#elif defined(ZFG_DF_IMAGE_OUT)
 layout(binding = 20, rgb10_a2) uniform writeonly image2D out_image;  // the ZeroFG core: the output picture (or its internal copy)
 #endif
 // The cleanup only around doubts: a flag per tile, then the list of the tiles with a flag in their 3 x 3, and the dispatch over them.

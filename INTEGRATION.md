@@ -19,7 +19,7 @@ never submits, never waits and never presents.
 ```cmake
 include(FetchContent)
 FetchContent_Declare(zerofg
-  GIT_REPOSITORY https://github.com/hy300leosquizz-ctrl/ZeroFG.git
+  GIT_REPOSITORY https://github.com/ZeroFGLabs/ZeroFG.git
   GIT_TAG v1.3.0)
 FetchContent_MakeAvailable(zerofg)
 target_link_libraries(my_host PRIVATE zerofg::zerofg)

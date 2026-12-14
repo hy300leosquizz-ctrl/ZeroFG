@@ -33,7 +33,7 @@ equivalent. Fill in the brackets:
 
 ```text
 ZeroFG — frame generation for mobile GPUs
-https://github.com/hy300leosquizz-ctrl/ZeroFG
+https://github.com/ZeroFGLabs/ZeroFG
 Copyright 2026 hy300leosquizz and the ZeroFG contributors
 Version: [1.3.0] (commit [1e4b887])
 Used under: [Apache-2.0 | GPL-2.0-or-later]
@@ -51,7 +51,7 @@ the top of each ZeroFG file and say it is modified:
 
 ```c
 // SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-or-later
-// From ZeroFG 1.3.0 (https://github.com/hy300leosquizz-ctrl/ZeroFG), modified for [your project].
+// From ZeroFG 1.3.0 (https://github.com/ZeroFGLabs/ZeroFG), modified for [your project].
 ```
 
 ## 5. In the app (optional, appreciated)

@@ -179,7 +179,7 @@ frames in between along that motion.
   the history.
 
 Each release's full notes are in its
-[GitHub release](https://github.com/hy300leosquizz-ctrl/ZeroFG/releases).
+[GitHub release](https://github.com/ZeroFGLabs/ZeroFG/releases).
 
 ## Open research, under MIT
 
@@ -266,7 +266,7 @@ Or let CMake fetch it:
 ```cmake
 include(FetchContent)
 FetchContent_Declare(zerofg
-  GIT_REPOSITORY https://github.com/hy300leosquizz-ctrl/ZeroFG.git
+  GIT_REPOSITORY https://github.com/ZeroFGLabs/ZeroFG.git
   GIT_TAG v1.3.0)
 FetchContent_MakeAvailable(zerofg)
 target_link_libraries(my_host PRIVATE zerofg::zerofg)

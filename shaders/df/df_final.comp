@@ -18,7 +18,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 const vec2 CAND[9] = vec2[9](vec2(8, 0), vec2(-8, 0), vec2(0, 8), vec2(0, -8), vec2(16, 0), vec2(-16, 0), vec2(0, 16), vec2(0, -16), vec2(0, 0));
 
 // The A/B luma disagreement of the midpoint motion t at (x, y) over a plus of five taps two pixels apart (0..255 per tap).
-// The mean absolute difference of two colours (Zero's l1, rc7_common.glsl), for the HUD hold's texture test.
+// The mean absolute difference of two colours, for the HUD hold's texture test.
 float hud_l1(vec3 a, vec3 b) { vec3 d = abs(a - b); return (d.x + d.y + d.z) / 3.0; }
 
 float sym_sad5(vec2 t, float x, float y) {

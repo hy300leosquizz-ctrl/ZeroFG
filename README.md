@@ -168,9 +168,10 @@ frames in between along that motion.
   no latency wells (Gears of War 3 at x4: 74.7 ms). **1.2g** adds the HUD
   layer for hosts that see how the game draws its HUD.
 - **1.1**: two engines, the layered Zero (RC7) and the dense-flow ReallyZero;
-  any picture size; scene cuts; the `HudPlanes` path. The layered Zero stays in
-  the code as `Mode::kZero`: up to 213 dispatches per frame, three to five
-  times ReallyZero's cost, and a work of art.
+  any picture size; scene cuts; the `HudPlanes` path. The layered Zero was up
+  to 213 dispatches per frame, three to five times ReallyZero's cost, and a
+  work of art. It left the library after 1.3 and is kept in the tags up to
+  `v1.3.0`.
 - **1.0 to 1.0.4**: the first engine measured against ground truth, and the
   presenter: its own repository folder and a portable host kit, phase
   recovery for games on their own clock, pacing switches for hosts, lower

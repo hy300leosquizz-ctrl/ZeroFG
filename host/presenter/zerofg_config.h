@@ -22,10 +22,7 @@ DECLARE_bool(zerofg_mfg_tick_retire);
 DECLARE_uint32(zerofg_multiplier);
 namespace xe::ui::vulkan {
 
-enum class ZeroFGSelection { kOff, kZero, kReallyZero };
-
-// zerofg::CreateInfo::zero_options: none (Zero light and the x4 quarters were retired with the old Zero, which no mode selects now).
-inline uint32_t ZeroFGZeroOptions() { return 0u; }
+enum class ZeroFGSelection { kOff, kReallyZero };
 
 inline ZeroFGSelection StartupZeroFGSelection() {
   const std::string& mode = cvars::zerofg_mode;
@@ -61,7 +58,6 @@ inline ZeroFGSelection GetZeroFGSelection() {
 inline uint32_t RequestedZeroFGMode() {
   switch (GetZeroFGSelection()) {
     case ZeroFGSelection::kReallyZero: return 1;
-    case ZeroFGSelection::kZero: return 2;
     default: return 0;
   }
 }
@@ -87,8 +83,6 @@ inline const char* ZeroFGSelectionName() {
   switch (GetZeroFGSelection()) {
     case ZeroFGSelection::kOff:
       return "OFF";
-    case ZeroFGSelection::kZero:
-      return "ZERO";
     case ZeroFGSelection::kReallyZero:
       return "REALLYZERO";
   }

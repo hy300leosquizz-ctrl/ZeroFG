@@ -115,7 +115,6 @@ God of War II).
   off and on in game; the game's overlay drawn by the Post; the GPU priority (global priority
   high, a KGSL draw context created at priority 4 by the hook); the capture behind an upscaler
   (item 10). God of War II and Devil May Cry 3 SE run clean.
-- **Compiled, not yet runtime validated:** switching between Zero and ReallyZero in game.
 - **Observed:** with the panel held at 60 Hz (the GameManager cap or the thermal cap above) and a
   60 fps game, the presenter keeps generating and its Source backpressure holds the game at 30
   fps; in an emulator paced by its emulated vblank that is slow motion. A host should let the

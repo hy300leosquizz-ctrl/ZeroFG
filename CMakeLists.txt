@@ -196,13 +196,7 @@ zerofg_compile_shader_in(df df_common.glsl df_final df_final.comp zerofg_df_fina
 zerofg_compile_shader_in(df df_common.glsl df_final_phase df_final.comp zerofg_df_final_phase_spv -DZFG_DF_IMAGE_OUT=1 -DZFG_PHASE=1 ${_zerofg_flow_out})
 zerofg_compile_shader_in(df df_common.glsl df_clean_t df_clean_t.comp zerofg_df_clean_t_spv -DZFG_DF_IMAGE_OUT=1)
 zerofg_compile_shader_in(df df_common.glsl df_patch_q8 df_patch_q.comp zerofg_df_patch_q8_spv -DZFG_DF_LANES=8 ${_zerofg_prop})
-foreach(_rc7 half quarter flist soft stats hud hudrule hudgs gain cost seed jump raw block stand ghost morph hole front fsmooth unfold cons extend alpha render trust mix fine guide tile scell sstart slist shyp sfit srefit sinl secho sdone sorder sgate tblock tfit tguide out)
-  zerofg_compile_shader_in(rc7 rc7_common.glsl rc7_${_rc7} rc7_${_rc7}.comp zerofg_rc7_${_rc7}_spv -DZFG_RC7_CORE=1)
-endforeach()
-foreach(_rc7 render tile)
-  zerofg_compile_shader_in(rc7 rc7_common.glsl rc7_${_rc7}_phase rc7_${_rc7}.comp zerofg_rc7_${_rc7}_phase_spv -DZFG_RC7_CORE=1 -DZFG_PHASE=1)
-endforeach()
-# The HUD layer (src/hud/hud_layer.cc), for hosts that give HUD planes: three self-contained passes around either engine.
+# The HUD layer (src/hud/hud_layer.cc), for hosts that give HUD planes: three self-contained passes around the engine.
 foreach(_hud occupancy prep compose)
   zerofg_compile_shader_in(hud hud_common.glsl hud_${_hud} hud_${_hud}.comp zerofg_hud_${_hud}_spv)
 endforeach()
@@ -234,7 +228,6 @@ endif()
 add_library(zerofg STATIC
   src/zerofg.cc
   src/df/df_context.cc
-  src/rc7/rc7_context.cc
   src/hud/hud_layer.cc
   ${_zerofg_shader_headers}
 )

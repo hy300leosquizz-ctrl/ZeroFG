@@ -356,8 +356,7 @@ bool VulkanPresenter::PrepareZeroFGGenerationContext(
         ZeroFGBuildGuard::Get().Build("adapter", context->compat_backend);
     context->adapter = zerofg::xenia::Adapter::Create(
         vulkan, ZeroFGGenerationContext::kContextCount,
-        IsReallyZeroRequested() ? zerofg::Mode::kReallyZero
-                                : zerofg::Mode::kZero,
+        zerofg::Mode::kReallyZero,
         backend_fallback ? zerofg::Backend::kCompat : zerofg::Backend::kAuto,
         capabilities, &adapter_status);
   }

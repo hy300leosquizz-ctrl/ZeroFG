@@ -19,23 +19,17 @@ class AlgorithmContext {
                              const Image& current, float phase,
                              const Image& output) = 0;
 
-  // The screen as the host knows it (the HUD planes: the HUD layer's code image, src/hud/hud_layer.h), for the records that follow until
-  // it is cleared (nullptr). An engine without a screen of its own ignores it; Zero adds it to its own guess
-  // (shaders/rc7/rc7_hudgs.comp).
-  virtual void SetScreenTruth(const Image* /*screen*/) {}
-
   // MFG (x3/x4): the next Interpolate is another phase of the pair this context recorded last (Interpolator::Interpolate decides it from
-  // the sequences and the geometry). The engine then records only what depends on the phase: the per-pair work (the flow, Zero's
-  // surfaces and layers down to the mattes) is the last record's. Cleared after the call.
+  // the sequences and the geometry). The engine then records only what depends on the phase: the per-pair work (the flow) is the
+  // last record's. Cleared after the call.
   virtual void SetPairRepeat(bool /*repeat*/) {}
 };
 
 // ReallyZero, the dense flow (Mode::kReallyZero): one context whatever the frame context index.
 std::unique_ptr<AlgorithmContext> CreateDfContext(const CreateInfo& create_info, Status* status);
-// Zero, RC7 (Mode::kZero): one context whatever the frame context index.
-std::unique_ptr<AlgorithmContext> CreateRc7Context(const CreateInfo& create_info, Status* status);
 
-// The dense flow as a source for Zero: it solves the A -> B flow down to `finest` and, on request, the middle picture Zero builds on.
+// The dense flow as a source for an engine built on it (the laboratory's layered engines; the library has none now): it solves the
+// A -> B flow down to `finest` and, on request, the middle picture such an engine builds on.
 // The flow is a vec2 per pixel of the finest level, in that level's pixels, at flow_offset() vec2s into flow_buffer(), written by the
 // compute stage.
 class DenseFlowSource {

@@ -18,7 +18,7 @@ const float kChanged = 0.03;  // P or Q apart by more than this between A and B:
 const float kTol = 0.04;      // how far a Real may stray from what its planes explain
 const float kHud = 0.05;      // 1 - Q above this (the mean of the channels): a HUD pixel
 
-// The code image (r8, code / 255; the engine's screen too, AlgorithmContext::SetScreenTruth and shaders/rc7/rc7_hudgs.comp): a HUD pixel
+// The code image (r8, code / 255; what a layered engine took as its screen): a HUD pixel
 // in A, in B, and one the layer takes out of both and puts back.
 const uint kCodeA = 1u, kCodeB = 2u, kCodeKept = 4u;
 uint Code(float v) {

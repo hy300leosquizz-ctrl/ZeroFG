@@ -25,7 +25,7 @@ std::unique_ptr<Interpolator> Interpolator::Create(
       create_info.frame_context_count > 8) {
     return fail(Status::kInvalidArgument);
   }
-  if (create_info.mode != Mode::kZero && create_info.mode != Mode::kReallyZero) {
+  if (create_info.mode != Mode::kReallyZero) {
     return fail(Status::kInvalidArgument);
   }
 
@@ -46,10 +46,8 @@ std::unique_ptr<Interpolator> Interpolator::Create(
       !create_info.capabilities.synchronization2_enabled) {
     return fail(Status::kUnsupported);
   }
-  // Both engines have one context whatever the frame context index: the surfaces, the search under way and the flow's
-  // starts are history, and one per index would see only some of the pairs and work from history several pairs old.
+  // The engine has one context whatever the frame context index: the flow's starts are history, and one per index would see only some of the pairs and work from history several pairs old.
   // What must differ per index is only the descriptor sets that bind the Reals and the output: they keep one copy each.
-  const bool zero = create_info.mode == Mode::kZero;
   const uint32_t context_count = 1u;
   std::vector<std::unique_ptr<AlgorithmContext>> contexts;
   contexts.reserve(context_count);
@@ -57,8 +55,7 @@ std::unique_ptr<Interpolator> Interpolator::Create(
     CreateInfo context_create_info = create_info;
     context_create_info.backend = resolved_backend;
     Status context_status = Status::kSuccess;
-    std::unique_ptr<AlgorithmContext> context =
-        zero ? CreateRc7Context(context_create_info, &context_status) : CreateDfContext(context_create_info, &context_status);
+    std::unique_ptr<AlgorithmContext> context = CreateDfContext(context_create_info, &context_status);
     if (!context) {
       return fail(context_status);
     }
@@ -182,14 +179,11 @@ Status Interpolator::Interpolate(VkCommandBuffer command_buffer,
   bool repeated = false;
   const Status status = hud_->Record(
       command_buffer, previous, current, previous_hud, current_hud, output, repeat,
-      [&](const Image& a, const Image& b, const Image& out, const Image& screen, bool layer_repeat) {
-        // What the layer leaves in the pictures is HUD too: the engine's screen (RC7) hears it from the planes.
+      [&](const Image& a, const Image& b, const Image& out, const Image& /*screen*/, bool layer_repeat) {
         repeated = layer_repeat;
-        context->SetScreenTruth(&screen);
         context->SetPairRepeat(layer_repeat);
         const Status s = context->Interpolate(command_buffer, a, b, phase, out);
         context->SetPairRepeat(false);
-        context->SetScreenTruth(nullptr);
         return s;
       });
   // A plane that does not fit this pair: the pair without the layer (nothing was recorded for it).

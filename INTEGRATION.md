@@ -89,9 +89,13 @@ it before the frames that need it, never in the middle of one.
   `active_rect`. Off-origin or larger-than-picture inputs need
   `A2B10G10R10_UNORM_PACK32`.
 - **Output format.** `A2B10G10R10_UNORM_PACK32` with `STORAGE` usage is written
-  directly. Any other format, or no `STORAGE` usage, is written through an
-  internal image and blitted, so it needs `BLIT_DST` support and
-  `TRANSFER_DST` usage.
+  directly. With `-DZEROFG_DF_DIRECT_RGBA8=ON` (off by default), ReallyZero
+  can also write `R8G8B8A8_UNORM` directly when the format supports storage
+  images and that output has `STORAGE` usage. This skips the 10-bit intermediate
+  and its blit, so rounding can differ. The extra pipelines are created on
+  first use. Both shipped and source-compiled shaders support this option.
+  Keep `BLIT_DST` support for RGBA8 at resize. Outputs that take the blit
+  path still need `TRANSFER_DST` usage, including pictures without `STORAGE`.
 
 ## 4. Generate a frame
 

@@ -1004,7 +1004,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
   }
 
   // The picture at the record's phase from the pair's flow: once per generated frame.
-  // `first`: the pair's first picture (its flow was recorded with it): the RZ+ HUD hold advances its runs only then.
+  // `first`: the pair's first picture (its flow was recorded with it): only then do we decide cuts and advance the HUD runs.
   void RecordPicturePart(VkCommandBuffer cmd, const Image& output, bool write_direct, bool first) {
     const VkPipelineStageFlags2 kCompute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     // The output (or the internal image that is blitted to it): the final pass writes it, the cleanup goes back over the tiles with a doubt within reach.
@@ -1020,14 +1020,23 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
     // the tile list nor the cleanup: the doubt marks the final pass still sets go nowhere.
     const bool cleanup = product_ || kBaseClean;
     if (cleanup) {
-      dispatch_.cmd_fill_buffer(cmd, clean_.buffer(), 0, 64 + VkDeviceSize(Groups(PictureW(), 16)) * Groups(PictureH(), 16) * 4, 0);
+      // In CleanBuf (df_common.glsl), the cut at word 14 belongs to the pair.
+      // Later pictures still need fresh indirect arguments, count and tile flags.
+      constexpr VkDeviceSize header_bytes = 16 * sizeof(uint32_t);
+      const VkDeviceSize flag_bytes = VkDeviceSize(Groups(PictureW(), 16)) * Groups(PictureH(), 16) * sizeof(uint32_t);
+      if (product_ && !first) {
+        dispatch_.cmd_fill_buffer(cmd, clean_.buffer(), 0, 5 * sizeof(uint32_t), 0);
+        dispatch_.cmd_fill_buffer(cmd, clean_.buffer(), header_bytes, flag_bytes, 0);
+      } else {
+        dispatch_.cmd_fill_buffer(cmd, clean_.buffer(), 0, header_bytes + flag_bytes, 0);
+      }
       if (product_ && !hud_runs_zeroed_) {
         dispatch_.cmd_fill_buffer(cmd, hud_runs_.buffer(), 0, VK_WHOLE_SIZE, 0);   // RZ+ HUD hold: every run starts at 0 pairs
         hud_runs_zeroed_ = true;
       }
       MemoryBarrier(cmd, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, kCompute, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
     }
-    if (product_) {
+    if (product_ && first) {
       uint32_t level = uint32_t(levels_.size()) - 1;
       for (uint32_t k = 1; k < uint32_t(levels_.size()); ++k) {
         if (levels_[k].w <= kCutLevelWidth) {
@@ -1042,13 +1051,11 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource {
 #if defined(ZFG_DF_ALT_PASS) && !defined(ZFG_DF_ALT_PATCH)
       // Lab EDGE_CAND 6: the alternative motions beside the cut's first dispatch (both read only the pair's flow and pyramid), sharing its
       // barrier: a pass of its own cost its barrier (~0.13 ms on the 840) more than its work. Once per pair.
-      if (first) {
-        const Level& F = levels_[finest_];
-        Push alt;
-        const uint32_t gw = Groups(F.w, ZFG_DF_ALT_STEP), gh = Groups(F.h, ZFG_DF_ALT_STEP);
-        alt.a[0] = int32_t(gw); alt.a[1] = int32_t(gh); alt.a[2] = (1 << finest_) * int32_t(PictureW() / width_);
-        Dispatch(cmd, Stage::kAlt, 0, &alt, sizeof(alt), Groups(gw, 8), Groups(gh, 8));
-      }
+      const Level& F = levels_[finest_];
+      Push alt;
+      const uint32_t gw = Groups(F.w, ZFG_DF_ALT_STEP), gh = Groups(F.h, ZFG_DF_ALT_STEP);
+      alt.a[0] = int32_t(gw); alt.a[1] = int32_t(gh); alt.a[2] = (1 << finest_) * int32_t(PictureW() / width_);
+      Dispatch(cmd, Stage::kAlt, 0, &alt, sizeof(alt), Groups(gw, 8), Groups(gh, 8));
 #endif
       ComputeBarrier(cmd);
       cut.a[2] = 1;
